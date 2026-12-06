@@ -1,6 +1,7 @@
 "use server";
 
 import { signIn } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 import { AuthError } from "next-auth";
 import { redirect } from "next/navigation";
 
@@ -12,10 +13,13 @@ export async function loginUser(
   prevState: LoginState,
   formData: FormData
 ): Promise<LoginState> {
+  const email = formData.get("email") as string;
+  const password = formData.get("password") as string;
+
   try {
     await signIn("credentials", {
-      email: formData.get("email") as string,
-      password: formData.get("password") as string,
+      email,
+      password,
       redirect: false,
     });
   } catch (error) {
@@ -29,6 +33,15 @@ export async function loginUser(
     }
     // Re-throw non-auth errors (termasuk NEXT_REDIRECT)
     throw error;
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { email },
+    select: { role: true },
+  });
+
+  if (user?.role === "ADMIN") {
+    redirect("/admin/dashboard");
   }
 
   redirect("/dashboard");

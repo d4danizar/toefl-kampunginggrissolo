@@ -116,7 +116,10 @@ export default async function ResultPage({
       : {};
 
   const questions = await prisma.question.findMany({
-    where: { batchId: testSession.batchId },
+    where: {
+      batchId: testSession.batchId,
+      optionA: { not: "INSTRUCTION" },
+    },
     select: { id: true, section: true, correctAnswer: true },
   });
 
@@ -126,8 +129,12 @@ export default async function ResultPage({
     totalS = 0;
   let correctR = 0,
     totalR = 0;
+  let answeredCount = 0;
 
   for (const q of questions) {
+    if (answers[q.id]) {
+      answeredCount++;
+    }
     switch (q.section) {
       case "LISTENING":
         totalL++;
@@ -251,7 +258,7 @@ export default async function ResultPage({
                     Total Soal Dijawab
                   </span>
                   <span className="font-medium">
-                    {Object.keys(answers).length}/{questions.length}
+                    {answeredCount}/{questions.length}
                   </span>
                 </div>
               </div>

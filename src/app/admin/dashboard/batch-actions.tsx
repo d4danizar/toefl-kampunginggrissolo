@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 import { Button } from "@/components/ui/button";
 import { regenerateBatchToken, deleteBatch, type BatchWithStats } from "../actions";
 import { EditBatchDialog } from "./edit-batch-dialog";

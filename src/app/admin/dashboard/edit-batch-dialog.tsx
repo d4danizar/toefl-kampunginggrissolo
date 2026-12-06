@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,11 +22,12 @@ export function EditBatchDialog({ batch }: { batch: BatchWithStats }) {
   const [open, setOpen] = useState(false);
   const [state, formAction, isPending] = useActionState(updateBatch, initialState);
 
-  // Jika berhasil submit, tutup dialog
-  if (state.success && open) {
-    setOpen(false);
-    state.success = false; // Reset state
-  }
+  // Tutup dialog saat berhasil submit
+  useEffect(() => {
+    if (state.success) {
+      setOpen(false);
+    }
+  }, [state]);
 
   // Format YYYY-MM-DDTHH:mm for local datetime-local input
   const formatForInput = (d: Date) => {

@@ -112,31 +112,42 @@ export function TestEngine({
   // -------------------------------------------------------
   // Timer & Auto-Submit
   // -------------------------------------------------------
-  const EXAM_DURATION_MS = durationMinutes * 60 * 1000; 
+  const EXAM_DURATION_MS = durationMinutes * 60 * 1000;
   const [timeLeft, setTimeLeft] = useState<number>(EXAM_DURATION_MS);
-  
+  const hasAutoSubmittedRef = useRef(false);
+
   useEffect(() => {
     const end = new Date(startTime).getTime() + EXAM_DURATION_MS;
-    
+    let timerInterval: ReturnType<typeof setInterval> | undefined;
+
     const tick = () => {
       const now = new Date().getTime();
       const remaining = Math.max(0, end - now);
       setTimeLeft(remaining);
-      
+
       if (remaining === 0) {
-        clearInterval(timerInterval);
-        // Force submit when time is up
-        startSubmitTransition(async () => {
-          await submitTest(sessionId, answersRef.current);
-        });
+        if (timerInterval) clearInterval(timerInterval);
+        if (!hasAutoSubmittedRef.current) {
+          hasAutoSubmittedRef.current = true;
+          // Force submit when time is up
+          startSubmitTransition(async () => {
+            await submitTest(sessionId, answersRef.current);
+          });
+        }
+        return false;
       }
+      return true;
     };
 
-    // Panggil sekali untuk inisialisasi awal, lalu set interval 1 detik
-    tick();
-    const timerInterval = setInterval(tick, 1000);
-    return () => clearInterval(timerInterval);
-  }, [startTime, sessionId]);
+    // Panggil sekali untuk inisialisasi awal, lalu set interval 1 detik jika waktu masih tersisa
+    const hasTimeRemaining = tick();
+    if (hasTimeRemaining) {
+      timerInterval = setInterval(tick, 1000);
+    }
+    return () => {
+      if (timerInterval) clearInterval(timerInterval);
+    };
+  }, [startTime, sessionId, EXAM_DURATION_MS]);
 
   // Format MM:SS
   const formatTime = (ms: number) => {
