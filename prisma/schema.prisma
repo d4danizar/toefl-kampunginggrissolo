@@ -1,5 +1,5 @@
 // ============================================================
-// TOEFL CBT Prediction - Prisma Schema
+// TOEFL CBT Prediction - Prisma Schema (Multi-Batch & Session)
 // Database: PostgreSQL (Supabase)
 // ============================================================
 
@@ -21,10 +21,35 @@ enum Role {
   ADMIN
 }
 
-enum Section {
-  LISTENING
-  STRUCTURE
-  READING
+enum PackCategory {
+  TOEFL_ITP
+  PLACEMENT
+  KIDS_SD
+  TEENS_SMP
+  GENERAL
+  HOSPITALITY
+}
+
+enum ScoringType {
+  ETS_TOEFL
+  PERCENTAGE_LEVEL
+}
+
+enum AudienceType {
+  REGULAR_PLACEMENT
+  NON_REGULAR_PARTNER
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum ErpSyncStatus {
+  NOT_APPLICABLE
+  PENDING
+  SYNCED
+  FAILED
 }
 
 // ============================================================
@@ -42,89 +67,106 @@ model User {
   createdAt   DateTime @default(now())
 
   // Relations
-  tokens       Token[]
-  testSessions TestSession[]
+  testAttempts TestAttempt[]
 
   @@map("users")
 }
 
-model Batch {
-  id          String   @id @default(cuid())
+model QuestionPack {
+  id          String       @id @default(cuid())
   name        String
   description String?
-  isActive    Boolean  @default(true)
-  sharedToken String?  @unique
-  startDate       DateTime
-  endDate         DateTime
-  durationMinutes Int      @default(120)
-  createdAt       DateTime @default(now())
+  category    PackCategory @default(TOEFL_ITP)
+  scoringType ScoringType  @default(ETS_TOEFL)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
 
   // Relations
-  tokens       Token[]
-  testSessions TestSession[]
   questions    Question[]
+  examSessions ExamSession[]
 
-  @@map("batches")
-}
-
-model Token {
-  id     String  @id @default(cuid())
-  code   String  @unique
-  isUsed Boolean @default(false)
-
-  // Relations
-  batchId  String
-  batch    Batch   @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  usedById String?
-  usedBy   User?   @relation(fields: [usedById], references: [id], onDelete: SetNull)
-
-  createdAt DateTime @default(now())
-
-  @@index([batchId])
-  @@index([usedById])
-  @@map("tokens")
+  @@map("question_packs")
 }
 
 model Question {
-  id            String  @id @default(cuid())
-  text          String
-  section       Section
-  passage       String? @db.Text
-  audioUrl      String?
+  id             String       @id @default(cuid())
+  questionPackId String
+  questionPack   QuestionPack @relation(fields: [questionPackId], references: [id], onDelete: Cascade)
+
+  orderIndex    Int
+  section       String
+  isInstruction Boolean @default(false)
+
+  text          String  @db.Text
   optionA       String
   optionB       String
   optionC       String
   optionD       String
   correctAnswer String
-
-  // Relations
-  batchId String?
-  batch   Batch?  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  passage       String? @db.Text
+  audioUrl      String?
+  difficulty    String?
 
   createdAt DateTime @default(now())
 
-  @@index([section])
-  @@index([batchId])
+  @@index([questionPackId, orderIndex])
   @@map("questions")
 }
 
-model TestSession {
-  id          String   @id @default(cuid())
-  startTime   DateTime @default(now())
-  endTime     DateTime?
-  score       Int?
-  answers     Json?
-  isCompleted Boolean  @default(false)
+model ExamSession {
+  id              String       @id @default(cuid())
+  title           String
+  accessToken     String       @unique
+  isActive        Boolean      @default(true)
+  durationMinutes Int          @default(115)
+  startDate       DateTime?
+  endDate         DateTime?
 
-  // Relations
-  userId  String
-  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  batchId String
-  batch   Batch  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  audienceType      AudienceType @default(NON_REGULAR_PARTNER)
+  partnerName       String?
+  dailyWindowStart  String?
+  dailyWindowEnd    String?
+  extraFieldsConfig Json?
 
-  createdAt DateTime @default(now())
+  questionPackId String
+  questionPack   QuestionPack @relation(fields: [questionPackId], references: [id])
 
+  attempts  TestAttempt[]
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@index([questionPackId])
+  @@map("exam_sessions")
+}
+
+model TestAttempt {
+  id            String      @id @default(cuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  examSessionId String
+  examSession   ExamSession @relation(fields: [examSessionId], references: [id], onDelete: Cascade)
+
+  status            AttemptStatus @default(IN_PROGRESS)
+  answers           Json?
+  lastActiveSection String?
+  lastQuestionId    String?
+  participantMeta   Json?
+
+  listeningScore   Int     @default(0)
+  structureScore   Int     @default(0)
+  readingScore     Int     @default(0)
+  totalScore       Int     @default(0)
+  recommendedLevel String?
+
+  erpStudentId  String?
+  erpSyncStatus ErpSyncStatus @default(NOT_APPLICABLE)
+
+  startedAt   DateTime  @default(now())
+  submittedAt DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([userId, examSessionId])
   @@index([userId])
-  @@index([batchId])
-  @@map("test_sessions")
+  @@index([examSessionId])
+  @@map("test_attempts")
 }

@@ -40,25 +40,25 @@ export async function saveProgress(
     const userId = session.user.id;
 
     // Verifikasi ownership
-    const testSession = await prisma.testSession.findUnique({
+    const testAttempt = await prisma.testAttempt.findUnique({
       where: { id: sessionId },
-      select: { userId: true, isCompleted: true },
+      select: { userId: true, status: true },
     });
 
-    if (!testSession) {
+    if (!testAttempt) {
       return { success: false, error: "Sesi tes tidak ditemukan." };
     }
 
-    if (testSession.userId !== userId) {
+    if (testAttempt.userId !== userId) {
       return { success: false, error: "Anda tidak memiliki akses ke sesi ini." };
     }
 
-    if (testSession.isCompleted) {
+    if (testAttempt.status === "COMPLETED") {
       return { success: false, error: "Sesi tes sudah selesai." };
     }
 
-    // Update answers saja (tanpa mengubah isCompleted)
-    await prisma.testSession.update({
+    // Update answers saja (tanpa mengubah status)
+    await prisma.testAttempt.update({
       where: { id: sessionId },
       data: { answers },
     });
@@ -85,28 +85,39 @@ export async function submitTest(
     const userId = session.user.id;
 
     // Verifikasi ownership
-    const testSession = await prisma.testSession.findUnique({
+    const testAttempt = await prisma.testAttempt.findUnique({
       where: { id: sessionId },
-      select: { userId: true, batchId: true, isCompleted: true },
+      select: {
+        userId: true,
+        status: true,
+        examSession: {
+          select: {
+            questionPackId: true,
+          },
+        },
+      },
     });
 
-    if (!testSession) {
+    if (!testAttempt) {
       return { success: false, error: "Sesi tes tidak ditemukan." };
     }
 
-    if (testSession.userId !== userId) {
+    if (testAttempt.userId !== userId) {
       return { success: false, error: "Anda tidak memiliki akses ke sesi ini." };
     }
 
-    if (testSession.isCompleted) {
+    if (testAttempt.status === "COMPLETED") {
       return { success: false, error: "Sesi tes sudah diselesaikan sebelumnya." };
     }
 
     // -------------------------------------------------------
-    // Grading: ambil kunci jawaban dari database (batch-scoped)
+    // Grading: ambil kunci jawaban dari database (QuestionPack-scoped)
     // -------------------------------------------------------
     const questions = await prisma.question.findMany({
-      where: { batchId: testSession.batchId },
+      where: {
+        questionPackId: testAttempt.examSession.questionPackId,
+        isInstruction: false,
+      },
       select: {
         id: true,
         section: true,
@@ -143,14 +154,17 @@ export async function submitTest(
       correctReading
     );
 
-    // Finalize: simpan answers, skor, set endTime, mark completed
-    await prisma.testSession.update({
+    // Finalize: simpan answers, breakdown skor, set submittedAt, mark COMPLETED
+    await prisma.testAttempt.update({
       where: { id: sessionId },
       data: {
         answers,
-        score: toeflScore.totalScore,
-        endTime: new Date(),
-        isCompleted: true,
+        listeningScore: toeflScore.listeningScore,
+        structureScore: toeflScore.structureScore,
+        readingScore: toeflScore.readingScore,
+        totalScore: toeflScore.totalScore,
+        submittedAt: new Date(),
+        status: "COMPLETED",
       },
     });
 

@@ -17,7 +17,8 @@ interface BatchTableProps {
   batches: BatchWithStats[];
 }
 
-function formatDate(date: Date): string {
+function formatDate(date: Date | null): string {
+  if (!date) return "-";
   return new Date(date).toLocaleDateString("id-ID", {
     day: "numeric",
     month: "short",

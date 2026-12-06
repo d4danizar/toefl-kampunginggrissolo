@@ -36,13 +36,14 @@ interface TestEngineProps {
   durationMinutes: number;
 }
 
-type Section = "LISTENING" | "STRUCTURE" | "READING";
-
-const SECTION_LABELS: Record<Section, string> = {
+const SECTION_LABELS: Record<string, string> = {
   LISTENING: "Listening",
   STRUCTURE: "Structure",
   READING: "Reading",
 };
+
+const isInstructionItem = (q: SafeQuestion) =>
+  q.isInstruction || q.optionA === "INSTRUCTION";
 
 const AUTO_SAVE_INTERVAL = 30_000; // 30 detik
 
@@ -158,22 +159,22 @@ export function TestEngine({
   };
 
   // -------------------------------------------------------
-  // Kelompokkan soal berdasarkan section
+  // Kelompokkan soal berdasarkan section (mengikuti urutan orderIndex)
   // -------------------------------------------------------
-  const questionsBySection: Record<Section, SafeQuestion[]> = {
-    LISTENING: questions.filter((q) => q.section === "LISTENING"),
-    STRUCTURE: questions.filter((q) => q.section === "STRUCTURE"),
-    READING: questions.filter((q) => q.section === "READING"),
-  };
+  const questionsBySection: Record<string, SafeQuestion[]> = {};
+  for (const q of questions) {
+    if (!questionsBySection[q.section]) {
+      questionsBySection[q.section] = [];
+    }
+    questionsBySection[q.section].push(q);
+  }
 
-  const availableSections = (
-    Object.keys(questionsBySection) as Section[]
-  ).filter((s) => questionsBySection[s].length > 0);
+  const availableSections = Object.keys(questionsBySection);
 
   // -------------------------------------------------------
   // Hitung progress (abaikan instruksi)
   // -------------------------------------------------------
-  const regularQuestions = questions.filter(q => q.optionA !== "INSTRUCTION");
+  const regularQuestions = questions.filter((q) => !isInstructionItem(q));
   const totalQuestions = regularQuestions.length;
   const answeredCount = Object.keys(answers).length;
 
@@ -183,8 +184,10 @@ export function TestEngine({
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (availableSections.length === 0) return "";
     for (const section of availableSections) {
-      const sectionQuestions = questionsBySection[section].filter(q => q.optionA !== "INSTRUCTION");
-      const isCompleted = sectionQuestions.every(q => initialAnswers[q.id]);
+      const sectionQuestions = questionsBySection[section].filter(
+        (q) => !isInstructionItem(q)
+      );
+      const isCompleted = sectionQuestions.every((q) => initialAnswers[q.id]);
       if (!isCompleted) return section;
     }
     return availableSections[availableSections.length - 1];
@@ -192,9 +195,9 @@ export function TestEngine({
 
   useEffect(() => {
     if (!activeTab) return;
-    const sectionQuestions = questionsBySection[activeTab as Section] || [];
+    const sectionQuestions = questionsBySection[activeTab] || [];
     const firstUnanswered = sectionQuestions.find(
-      q => q.optionA !== "INSTRUCTION" && !initialAnswers[q.id]
+      (q) => !isInstructionItem(q) && !initialAnswers[q.id]
     );
 
     if (firstUnanswered) {
@@ -333,12 +336,12 @@ export function TestEngine({
                   (q) => answers[q.id]
                 ).length;
                 const sectionTotal = questionsBySection[section].filter(
-                  (q) => q.optionA !== "INSTRUCTION"
+                  (q) => !isInstructionItem(q)
                 ).length;
 
                 return (
                   <TabsTrigger key={section} value={section}>
-                    {SECTION_LABELS[section]}
+                    {SECTION_LABELS[section] ?? section}
                     <span className="ml-1.5 text-xs opacity-60">
                       ({sectionAnswered}/{sectionTotal})
                     </span>
@@ -353,7 +356,7 @@ export function TestEngine({
               <TabsContent key={section} value={section}>
                 <div className="space-y-6">
                   {questionsBySection[section].map((question) => {
-                    const isInstruction = question.optionA === "INSTRUCTION";
+                    const isInstruction = isInstructionItem(question);
                     const currentNumber = isInstruction ? 0 : questionCounter++;
 
                     return (

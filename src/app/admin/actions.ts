@@ -4,7 +4,6 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import crypto from "crypto";
-import templateData from "@/data/longman-template.json";
 
 // ============================================================
 // Helper: Verifikasi admin session
@@ -28,8 +27,8 @@ export type BatchWithStats = {
   description: string | null;
   isActive: boolean;
   sharedToken: string | null;
-  startDate: Date;
-  endDate: Date;
+  startDate: Date | null;
+  endDate: Date | null;
   durationMinutes: number;
   createdAt: Date;
 };
@@ -40,20 +39,20 @@ export type ActionResult = {
 };
 
 // ============================================================
-// 1. getBatches — Ambil semua batch
+// 1. getBatches — Ambil semua ExamSession
 // ============================================================
 
 export async function getBatches(): Promise<BatchWithStats[]> {
   await requireAdmin();
 
-  const batches = await prisma.batch.findMany({
+  const sessions = await prisma.examSession.findMany({
     orderBy: { createdAt: "desc" },
     select: {
       id: true,
-      name: true,
-      description: true,
+      title: true,
+      partnerName: true,
       isActive: true,
-      sharedToken: true,
+      accessToken: true,
       startDate: true,
       endDate: true,
       durationMinutes: true,
@@ -61,11 +60,21 @@ export async function getBatches(): Promise<BatchWithStats[]> {
     },
   });
 
-  return batches;
+  return sessions.map((s) => ({
+    id: s.id,
+    name: s.title,
+    description: s.partnerName,
+    isActive: s.isActive,
+    sharedToken: s.accessToken,
+    startDate: s.startDate,
+    endDate: s.endDate,
+    durationMinutes: s.durationMinutes,
+    createdAt: s.createdAt,
+  }));
 }
 
 // ============================================================
-// 2. createBatch — Buat batch baru
+// 2. createBatch — Buat ExamSession baru (tautkan ke QuestionPack)
 // ============================================================
 
 export async function createBatch(
@@ -80,7 +89,7 @@ export async function createBatch(
     const startDate = formData.get("startDate") as string;
     const endDate = formData.get("endDate") as string;
     const durationMinutesStr = formData.get("durationMinutes") as string;
-    const durationMinutes = durationMinutesStr ? parseInt(durationMinutesStr, 10) : 120;
+    const durationMinutes = durationMinutesStr ? parseInt(durationMinutesStr, 10) : 115;
 
     // Validasi
     if (!name || !startDate || !endDate) {
@@ -94,46 +103,32 @@ export async function createBatch(
       return { success: false, error: "Tanggal selesai harus setelah tanggal mulai." };
     }
 
+    // Tautkan ke QuestionPack pertama yang tersedia (tanpa duplikasi soal JSON)
+    const defaultPack = await prisma.questionPack.findFirst({
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+
+    if (!defaultPack) {
+      return {
+        success: false,
+        error: "Belum ada paket soal (QuestionPack) di database. Jalankan seeding terlebih dahulu.",
+      };
+    }
+
     const randomCode = crypto.randomBytes(3).toString("hex").toUpperCase();
-    const sharedToken = `TF-${randomCode}`;
+    const accessToken = `TF-${randomCode}`;
 
-    // Gunakan transaksi agar batch dan soal terbuat secara atomik
-    await prisma.$transaction(async (tx) => {
-      const newBatch = await tx.batch.create({
-        data: {
-          name,
-          description: description || null,
-          sharedToken,
-          startDate: start,
-          endDate: end,
-          durationMinutes,
-        },
-      });
-
-      // templateData di-import di atas file
-      const questionsToInsert = templateData.map((q: any, index: number) => {
-        // Beri jeda 10ms per soal agar sorting createdAt terurut sempurna
-        const date = new Date();
-        date.setMilliseconds(date.getMilliseconds() + (index * 10));
-
-        return {
-          text: q.text,
-          section: q.section,
-          passage: q.passage || null,
-          audioUrl: q.audioUrl || null,
-          optionA: q.optionA,
-          optionB: q.optionB,
-          optionC: q.optionC,
-          optionD: q.optionD,
-          correctAnswer: q.correctAnswer,
-          batchId: newBatch.id,
-          createdAt: date,
-        };
-      });
-
-      await tx.question.createMany({
-        data: questionsToInsert,
-      });
+    await prisma.examSession.create({
+      data: {
+        title: name,
+        partnerName: description || null,
+        accessToken,
+        startDate: start,
+        endDate: end,
+        durationMinutes,
+        questionPackId: defaultPack.id,
+      },
     });
 
     revalidatePath("/admin/dashboard");
@@ -142,12 +137,12 @@ export async function createBatch(
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
     }
-    return { success: false, error: "Gagal membuat batch. Silakan coba lagi." };
+    return { success: false, error: "Gagal membuat sesi ujian. Silakan coba lagi." };
   }
 }
 
 // ============================================================
-// 3. toggleBatchStatus — Toggle status aktif batch
+// 3. toggleBatchStatus — Toggle status aktif ExamSession
 // ============================================================
 
 export async function toggleBatchStatus(
@@ -157,7 +152,7 @@ export async function toggleBatchStatus(
   try {
     await requireAdmin();
 
-    await prisma.batch.update({
+    await prisma.examSession.update({
       where: { id: batchId },
       data: { isActive },
     });
@@ -168,21 +163,21 @@ export async function toggleBatchStatus(
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
     }
-    return { success: false, error: "Gagal mengubah status batch." };
+    return { success: false, error: "Gagal mengubah status sesi." };
   }
 }
 
 export async function deleteBatch(batchId: string): Promise<ActionResult> {
   try {
     await requireAdmin();
-    await prisma.batch.delete({ where: { id: batchId } });
+    await prisma.examSession.delete({ where: { id: batchId } });
     revalidatePath("/admin/dashboard");
     return { success: true };
   } catch (error) {
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
     }
-    return { success: false, error: "Gagal menghapus batch." };
+    return { success: false, error: "Gagal menghapus sesi." };
   }
 }
 
@@ -190,13 +185,13 @@ export async function regenerateBatchToken(batchId: string): Promise<ActionResul
   try {
     await requireAdmin();
     const randomCode = crypto.randomBytes(3).toString("hex").toUpperCase();
-    const sharedToken = `TF-${randomCode}`;
-    
-    await prisma.batch.update({
+    const accessToken = `TF-${randomCode}`;
+
+    await prisma.examSession.update({
       where: { id: batchId },
-      data: { sharedToken },
+      data: { accessToken },
     });
-    
+
     revalidatePath("/admin/dashboard");
     return { success: true };
   } catch (error) {
@@ -220,7 +215,7 @@ export async function updateBatch(
     const startDate = formData.get("startDate") as string;
     const endDate = formData.get("endDate") as string;
     const durationMinutesStr = formData.get("durationMinutes") as string;
-    const durationMinutes = durationMinutesStr ? parseInt(durationMinutesStr, 10) : 120;
+    const durationMinutes = durationMinutesStr ? parseInt(durationMinutesStr, 10) : 115;
 
     if (!id || !name || !startDate || !endDate) {
       return { success: false, error: "Data wajib tidak boleh kosong." };
@@ -233,11 +228,11 @@ export async function updateBatch(
       return { success: false, error: "Tanggal selesai harus setelah tanggal mulai." };
     }
 
-    await prisma.batch.update({
+    await prisma.examSession.update({
       where: { id },
       data: {
-        name,
-        description: description || null,
+        title: name,
+        partnerName: description || null,
         startDate: start,
         endDate: end,
         durationMinutes,
@@ -250,6 +245,6 @@ export async function updateBatch(
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
     }
-    return { success: false, error: "Gagal memperbarui batch." };
+    return { success: false, error: "Gagal memperbarui sesi." };
   }
 }

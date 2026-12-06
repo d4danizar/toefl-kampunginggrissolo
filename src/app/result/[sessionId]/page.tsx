@@ -71,9 +71,9 @@ export default async function ResultPage({
   }
 
   // -------------------------------------------------------
-  // 2. Ambil test session + user + batch
+  // 2. Ambil test attempt + user + examSession
   // -------------------------------------------------------
-  const testSession = await prisma.testSession.findUnique({
+  const testAttempt = await prisma.testAttempt.findUnique({
     where: { id: sessionId },
     include: {
       user: {
@@ -83,27 +83,28 @@ export default async function ResultPage({
           institution: true,
         },
       },
-      batch: {
+      examSession: {
         select: {
-          name: true,
+          title: true,
           startDate: true,
           endDate: true,
+          questionPackId: true,
         },
       },
     },
   });
 
-  if (!testSession) {
+  if (!testAttempt) {
     redirect("/dashboard");
   }
 
   // Cek ownership
-  if (testSession.userId !== session.user.id) {
+  if (testAttempt.userId !== session.user.id) {
     redirect("/dashboard");
   }
 
   // Cek apakah tes sudah selesai
-  if (!testSession.isCompleted) {
+  if (testAttempt.status !== "COMPLETED") {
     redirect("/dashboard");
   }
 
@@ -111,13 +112,14 @@ export default async function ResultPage({
   // 3. Hitung detail skor per section (dari answers)
   // -------------------------------------------------------
   const answers =
-    testSession.answers && typeof testSession.answers === "object"
-      ? (testSession.answers as Record<string, string>)
+    testAttempt.answers && typeof testAttempt.answers === "object"
+      ? (testAttempt.answers as Record<string, string>)
       : {};
 
   const questions = await prisma.question.findMany({
     where: {
-      batchId: testSession.batchId,
+      questionPackId: testAttempt.examSession.questionPackId,
+      isInstruction: false,
       optionA: { not: "INSTRUCTION" },
     },
     select: { id: true, section: true, correctAnswer: true },
@@ -151,7 +153,7 @@ export default async function ResultPage({
     }
   }
 
-  const totalScore = testSession.score ?? 0;
+  const totalScore = testAttempt.totalScore ?? 0;
   const level = getScoreLevel(totalScore);
 
   // -------------------------------------------------------
@@ -170,18 +172,18 @@ export default async function ResultPage({
             <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
               TOEFL Prediction Test
             </h1>
-            <p className="mt-1 text-sm opacity-80">{testSession.batch.name}</p>
+            <p className="mt-1 text-sm opacity-80">{testAttempt.examSession.title}</p>
           </div>
 
           <CardContent className="p-6 sm:p-8">
             {/* Peserta info */}
             <div className="mb-8 text-center">
               <h2 className="text-xl font-bold text-gray-900">
-                {testSession.user.name}
+                {testAttempt.user.name}
               </h2>
-              {testSession.user.institution && (
+              {testAttempt.user.institution && (
                 <p className="text-sm text-muted-foreground">
-                  {testSession.user.institution}
+                  {testAttempt.user.institution}
                 </p>
               )}
             </div>
@@ -234,22 +236,22 @@ export default async function ResultPage({
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Tanggal Ujian</span>
                   <span className="font-medium">
-                    {formatDate(testSession.startTime)}
+                    {formatDate(testAttempt.startedAt)}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Waktu Mulai</span>
                   <span className="font-medium">
-                    {formatTime(testSession.startTime)}
+                    {formatTime(testAttempt.startedAt)}
                   </span>
                 </div>
-                {testSession.endTime && (
+                {testAttempt.submittedAt && (
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">
                       Waktu Selesai
                     </span>
                     <span className="font-medium">
-                      {formatTime(testSession.endTime)}
+                      {formatTime(testAttempt.submittedAt)}
                     </span>
                   </div>
                 )}

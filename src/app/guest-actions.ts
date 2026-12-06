@@ -42,31 +42,35 @@ export async function createGuestSession(email: string) {
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user) return { success: false, error: "User tidak ditemukan" };
 
-    // Cari batch aktif (karena ini mode kilat, kita ambil batch aktif pertama)
-    // Jika Anda punya Shared Token, Anda bisa memodifikasi where ini:
-    const batch = await prisma.batch.findFirst({
+    // Cari sesi ujian aktif (karena ini mode kilat, kita ambil sesi aktif terbaru)
+    const examSession = await prisma.examSession.findFirst({
       where: { isActive: true },
       orderBy: { createdAt: "desc" },
     });
 
-    if (!batch) {
+    if (!examSession) {
       return { success: false, error: "Tidak ada jadwal ujian yang aktif saat ini." };
     }
 
-    let testSession = await prisma.testSession.findFirst({
-      where: { userId: user.id, batchId: batch.id },
+    let testAttempt = await prisma.testAttempt.findUnique({
+      where: {
+        userId_examSessionId: {
+          userId: user.id,
+          examSessionId: examSession.id,
+        },
+      },
     });
 
-    if (!testSession) {
-      testSession = await prisma.testSession.create({
+    if (!testAttempt) {
+      testAttempt = await prisma.testAttempt.create({
         data: {
           userId: user.id,
-          batchId: batch.id,
+          examSessionId: examSession.id,
         },
       });
     }
 
-    return { success: true, sessionId: testSession.id };
+    return { success: true, sessionId: testAttempt.id };
   } catch (error) {
     console.error("Create session error:", error);
     return { success: false, error: "Gagal membuat sesi ujian." };

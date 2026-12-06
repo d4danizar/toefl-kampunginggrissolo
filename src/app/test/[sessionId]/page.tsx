@@ -7,7 +7,9 @@ import { TestEngine } from "./test-engine";
 export type SafeQuestion = {
   id: string;
   text: string;
-  section: "LISTENING" | "STRUCTURE" | "READING";
+  section: string;
+  orderIndex: number;
+  isInstruction: boolean;
   passage: string | null;
   audioUrl: string | null;
   optionA: string;
@@ -32,48 +34,51 @@ export default async function TestPage({
   }
 
   // -------------------------------------------------------
-  // 2. Ambil test session & verifikasi ownership
+  // 2. Ambil test attempt & verifikasi ownership
   // -------------------------------------------------------
-  const testSession = await prisma.testSession.findUnique({
+  const testAttempt = await prisma.testAttempt.findUnique({
     where: { id: sessionId },
     select: {
       id: true,
       userId: true,
-      batchId: true,
+      examSessionId: true,
       answers: true,
-      isCompleted: true,
-      startTime: true,
-      batch: {
+      status: true,
+      startedAt: true,
+      examSession: {
         select: {
           durationMinutes: true,
+          questionPackId: true,
         },
       },
     },
   });
 
-  if (!testSession) {
+  if (!testAttempt) {
     redirect("/dashboard");
   }
 
   // Cek ownership: hanya user yang membuat sesi yang boleh akses
-  if (testSession.userId !== session.user.id) {
+  if (testAttempt.userId !== session.user.id) {
     redirect("/dashboard");
   }
 
   // Cek apakah tes sudah selesai
-  if (testSession.isCompleted) {
+  if (testAttempt.status === "COMPLETED") {
     redirect("/dashboard");
   }
 
   // -------------------------------------------------------
-  // 3. Ambil questions untuk batch ini (TANPA correctAnswer!)
+  // 3. Ambil questions dari QuestionPack tertaut (TANPA correctAnswer!)
   // -------------------------------------------------------
   const questions: SafeQuestion[] = await prisma.question.findMany({
-    where: { batchId: testSession.batchId },
+    where: { questionPackId: testAttempt.examSession.questionPackId },
     select: {
       id: true,
       text: true,
       section: true,
+      orderIndex: true,
+      isInstruction: true,
       passage: true,
       audioUrl: true,
       optionA: true,
@@ -82,24 +87,24 @@ export default async function TestPage({
       optionD: true,
       // correctAnswer TIDAK di-select — mencegah kecurangan
     },
-    orderBy: [{ section: "asc" }, { createdAt: "asc" }],
+    orderBy: [{ orderIndex: "asc" }],
   });
 
   // -------------------------------------------------------
   // 4. Parse initial answers jika ada (dari auto-save sebelumnya)
   // -------------------------------------------------------
   const initialAnswers: Record<string, string> =
-    testSession.answers && typeof testSession.answers === "object"
-      ? (testSession.answers as Record<string, string>)
+    testAttempt.answers && typeof testAttempt.answers === "object"
+      ? (testAttempt.answers as Record<string, string>)
       : {};
 
   return (
     <TestEngine
-      sessionId={testSession.id}
+      sessionId={testAttempt.id}
       questions={questions}
       initialAnswers={initialAnswers}
-      startTime={testSession.startTime.toISOString()}
-      durationMinutes={testSession.batch?.durationMinutes || 120}
+      startTime={testAttempt.startedAt.toISOString()}
+      durationMinutes={testAttempt.examSession.durationMinutes || 115}
     />
   );
 }

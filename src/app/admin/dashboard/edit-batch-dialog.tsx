@@ -30,7 +30,8 @@ export function EditBatchDialog({ batch }: { batch: BatchWithStats }) {
   }, [state]);
 
   // Format YYYY-MM-DDTHH:mm for local datetime-local input
-  const formatForInput = (d: Date) => {
+  const formatForInput = (d: Date | null) => {
+    if (!d) return "";
     const date = new Date(d);
     date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
     return date.toISOString().slice(0, 16);

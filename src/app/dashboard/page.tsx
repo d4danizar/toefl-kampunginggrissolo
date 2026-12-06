@@ -12,7 +12,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
-function formatDate(date: Date): string {
+function formatDate(date: Date | null): string {
+  if (!date) return "-";
   return new Date(date).toLocaleDateString("id-ID", {
     weekday: "long",
     day: "numeric",
@@ -21,7 +22,8 @@ function formatDate(date: Date): string {
   });
 }
 
-function formatTime(date: Date): string {
+function formatTime(date: Date | null): string {
+  if (!date) return "-";
   return new Date(date).toLocaleTimeString("id-ID", {
     hour: "2-digit",
     minute: "2-digit",

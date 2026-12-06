@@ -24,8 +24,8 @@ export type ActiveBatch = {
   id: string;
   name: string;
   description: string | null;
-  startDate: Date;
-  endDate: Date;
+  startDate: Date | null;
+  endDate: Date | null;
 };
 
 export type TestHistoryItem = {
@@ -41,25 +41,31 @@ export type ValidateResult = {
 };
 
 // ============================================================
-// 1. getActiveBatches — Ambil batch yang aktif
+// 1. getActiveBatches — Ambil ExamSession yang aktif
 // ============================================================
 
 export async function getActiveBatches(): Promise<ActiveBatch[]> {
   await requireAuth();
 
-  const batches = await prisma.batch.findMany({
+  const sessions = await prisma.examSession.findMany({
     where: { isActive: true },
     orderBy: { startDate: "asc" },
     select: {
       id: true,
-      name: true,
-      description: true,
+      title: true,
+      partnerName: true,
       startDate: true,
       endDate: true,
     },
   });
 
-  return batches;
+  return sessions.map((s) => ({
+    id: s.id,
+    name: s.title,
+    description: s.partnerName,
+    startDate: s.startDate,
+    endDate: s.endDate,
+  }));
 }
 
 // ============================================================
@@ -69,28 +75,28 @@ export async function getActiveBatches(): Promise<ActiveBatch[]> {
 export async function getTestHistory(): Promise<TestHistoryItem[]> {
   const session = await requireAuth();
 
-  const history = await prisma.testSession.findMany({
+  const history = await prisma.testAttempt.findMany({
     where: {
       userId: session.user.id,
-      isCompleted: true,
+      status: "COMPLETED",
     },
     orderBy: {
-      endTime: "desc",
+      submittedAt: "desc",
     },
     include: {
-      batch: {
+      examSession: {
         select: {
-          name: true,
+          title: true,
         },
       },
     },
   });
 
-  return history.map((session) => ({
-    id: session.id,
-    batchName: session.batch.name,
-    score: session.score,
-    endTime: session.endTime,
+  return history.map((attempt) => ({
+    id: attempt.id,
+    batchName: attempt.examSession.title,
+    score: attempt.totalScore,
+    endTime: attempt.submittedAt,
   }));
 }
 
@@ -102,7 +108,7 @@ export async function validateAndStartTest(
   prevState: ValidateResult,
   formData: FormData
 ): Promise<ValidateResult> {
-  let testSessionId: string | null = null;
+  let attemptId: string | null = null;
 
   try {
     const session = await requireAuth();
@@ -115,21 +121,21 @@ export async function validateAndStartTest(
     // Validasi input
     // -------------------------------------------------------
     if (!batchId || !tokenCode) {
-      return { success: false, error: "Batch ID dan kode akses wajib diisi." };
+      return { success: false, error: "Sesi ID dan kode akses wajib diisi." };
     }
 
     // -------------------------------------------------------
-    // Cari Batch yang cocok
+    // Cari ExamSession yang cocok
     // -------------------------------------------------------
-    const batch = await prisma.batch.findFirst({
+    const examSession = await prisma.examSession.findFirst({
       where: {
         id: batchId,
-        sharedToken: tokenCode,
+        accessToken: tokenCode,
         isActive: true,
       },
     });
 
-    if (!batch) {
+    if (!examSession) {
       return {
         success: false,
         error: "Kode akses tidak valid atau sesi ujian telah ditutup.",
@@ -137,26 +143,27 @@ export async function validateAndStartTest(
     }
 
     // -------------------------------------------------------
-    // Cek apakah user sudah punya sesi ujian di batch ini
+    // Cek apakah user sudah punya TestAttempt di sesi ini
     // -------------------------------------------------------
-    let testSession = await prisma.testSession.findFirst({
+    let testAttempt = await prisma.testAttempt.findUnique({
       where: {
-        userId,
-        batchId: batch.id,
+        userId_examSessionId: {
+          userId,
+          examSessionId: examSession.id,
+        },
       },
     });
 
-    if (!testSession) {
-      // Buat sesi baru
-      testSession = await prisma.testSession.create({
+    if (!testAttempt) {
+      testAttempt = await prisma.testAttempt.create({
         data: {
           userId,
-          batchId: batch.id,
+          examSessionId: examSession.id,
         },
       });
     }
 
-    testSessionId = testSession.id;
+    attemptId = testAttempt.id;
   } catch (error) {
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
@@ -165,8 +172,8 @@ export async function validateAndStartTest(
   }
 
   // Redirect di luar blok try-catch agar tidak tertangkap sebagai error oleh Next.js
-  if (testSessionId) {
-    redirect(`/test/${testSessionId}`);
+  if (attemptId) {
+    redirect(`/test/${attemptId}`);
   }
 
   return { success: false, error: "Gagal memulai tes." };

@@ -10,7 +10,8 @@ import { join } from "path";
 // Prisma Client Setup (standalone — tidak pakai @/lib/prisma)
 // ============================================================
 
-const pool = new Pool({ connectionString: process.env.DIRECT_URL! });
+const connectionString = process.env.DIRECT_URL || process.env.DATABASE_URL || "";
+const pool = new Pool({ connectionString });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
@@ -19,26 +20,27 @@ const prisma = new PrismaClient({ adapter });
 // ============================================================
 
 type QuestionData = {
-  section: "LISTENING" | "STRUCTURE" | "READING";
+  section: string;
   text: string;
-  passage?: string;
-  audioUrl?: string;
+  passage?: string | null;
+  audioUrl?: string | null;
   optionA: string;
   optionB: string;
   optionC: string;
   optionD: string;
   correctAnswer: string;
+  difficulty?: string | null;
 };
 
 // ============================================================
-// Seed
+// Seed (100% Idempotent)
 // ============================================================
 
 async function main() {
-  console.log("🌱 Mulai seeding database...\n");
+  console.log("🌱 Mulai seeding database (idempotent)...\n");
 
   // -------------------------------------------------------
-  // 1. Buat Admin User
+  // 1. Buat / Pastikan Admin User
   // -------------------------------------------------------
   const adminEmail = "admin@email.com";
   const adminPassword = "password123";
@@ -58,7 +60,7 @@ async function main() {
   console.log(`✅ Admin user: ${admin.email} (role: ${admin.role})`);
 
   // -------------------------------------------------------
-  // 1.5. Buat Dummy Student User
+  // 1.5. Buat / Pastikan Dummy Student User
   // -------------------------------------------------------
   const studentEmail = "student@email.com";
   const studentPassword = "password123";
@@ -78,40 +80,48 @@ async function main() {
   console.log(`✅ Student user: ${student.email} (role: ${student.role})`);
 
   // -------------------------------------------------------
-  // 2. Buat Batch Aktif
+  // 2. Pastikan QuestionPack Default Ada (Idempotent)
   // -------------------------------------------------------
-  const now = new Date();
-  const oneMonthLater = new Date(now);
-  oneMonthLater.setMonth(oneMonthLater.getMonth() + 1); // 1 bulan dari sekarang
+  const defaultPackName = "Longman TOEFL ITP - Paket 1";
 
-  const batch = await prisma.batch.upsert({
-    where: { id: "seed-batch-1" },
-    update: {},
-    create: {
-      id: "seed-batch-1",
-      name: "TOEFL Longman Simulation",
-      description: "Simulasi tes TOEFL menggunakan standar buku Longman. Terdapat 15 soal.",
-      isActive: true,
-      sharedToken: "TF-SEED99",
-      startDate: now,
-      endDate: oneMonthLater,
-    },
+  let questionPack = await prisma.questionPack.findFirst({
+    where: { name: defaultPackName },
   });
-  console.log(`✅ Batch: "${batch.name}" (ID: ${batch.id})`);
 
-  // -------------------------------------------------------
-  // 3. Baca dan Insert Soal dari JSON
-  // -------------------------------------------------------
-  const templatePath = join(__dirname, "..", "src", "data", "longman-template.json");
-  const rawData = readFileSync(templatePath, "utf-8");
-  const questions: QuestionData[] = JSON.parse(rawData);
-
-  let inserted = 0;
-  for (const q of questions) {
-    await prisma.question.create({
+  if (!questionPack) {
+    questionPack = await prisma.questionPack.create({
       data: {
-        text: q.text,
+        name: defaultPackName,
+        description:
+          "Paket soal simulasi TOEFL ITP standar buku Longman (Listening, Structure, Reading).",
+        category: "TOEFL_ITP",
+        scoringType: "ETS_TOEFL",
+      },
+    });
+    console.log(`✅ QuestionPack dibuat: "${questionPack.name}" (ID: ${questionPack.id})`);
+  } else {
+    console.log(`ℹ️  QuestionPack sudah ada: "${questionPack.name}" (ID: ${questionPack.id})`);
+  }
+
+  // -------------------------------------------------------
+  // 3. Insert Soal dari JSON HANYA Jika Pack Masih Kosong
+  // -------------------------------------------------------
+  const existingQuestionCount = await prisma.question.count({
+    where: { questionPackId: questionPack.id },
+  });
+
+  if (existingQuestionCount === 0) {
+    const templatePath = join(__dirname, "..", "src", "data", "longman-template.json");
+    const rawData = readFileSync(templatePath, "utf-8");
+    const questions: QuestionData[] = JSON.parse(rawData);
+
+    await prisma.question.createMany({
+      data: questions.map((q, index) => ({
+        questionPackId: questionPack.id,
+        orderIndex: index + 1,
         section: q.section,
+        isInstruction: q.optionA === "INSTRUCTION",
+        text: q.text,
         passage: q.passage ?? null,
         audioUrl: q.audioUrl ?? null,
         optionA: q.optionA,
@@ -119,53 +129,63 @@ async function main() {
         optionC: q.optionC,
         optionD: q.optionD,
         correctAnswer: q.correctAnswer,
-        batchId: batch.id,
-      },
+        difficulty: q.difficulty ?? null,
+      })),
     });
-    inserted++;
+
+    const regularQuestions = questions.filter((q) => q.optionA !== "INSTRUCTION");
+    console.log(
+      `✅ ${questions.length} item berhasil di-insert (${regularQuestions.length} soal + ${questions.length - regularQuestions.length} kartu instruksi)`
+    );
+    console.log(
+      `   - Listening: ${regularQuestions.filter((q) => q.section === "LISTENING").length} soal`
+    );
+    console.log(
+      `   - Structure: ${regularQuestions.filter((q) => q.section === "STRUCTURE").length} soal`
+    );
+    console.log(
+      `   - Reading:   ${regularQuestions.filter((q) => q.section === "READING").length} soal`
+    );
+  } else {
+    console.log(
+      `⏭️  Lewati insert soal: QuestionPack sudah memiliki ${existingQuestionCount} item.`
+    );
   }
 
-  console.log(`✅ ${inserted} soal berhasil di-insert`);
-  console.log(
-    `   - Listening: ${questions.filter((q) => q.section === "LISTENING").length}`
-  );
-  console.log(
-    `   - Structure: ${questions.filter((q) => q.section === "STRUCTURE").length}`
-  );
-  console.log(
-    `   - Reading:   ${questions.filter((q) => q.section === "READING").length}`
-  );
-
   // -------------------------------------------------------
-  // 4. Generate 10 Token untuk Batch
+  // 4. Upsert ExamSession Contoh Berdasarkan accessToken
   // -------------------------------------------------------
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  const tokens: string[] = [];
-  for (let i = 0; i < 10; i++) {
-    let code = "TOEFL-";
-    for (let j = 0; j < 6; j++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
-    }
-    tokens.push(code);
-  }
+  const now = new Date();
+  const oneMonthLater = new Date(now);
+  oneMonthLater.setMonth(oneMonthLater.getMonth() + 1);
 
-  await prisma.token.createMany({
-    data: tokens.map((code) => ({
-      code,
-      batchId: batch.id,
-    })),
+  const examSession = await prisma.examSession.upsert({
+    where: { accessToken: "TF-SEED99" },
+    update: {},
+    create: {
+      title: "TOEFL Longman Simulation",
+      accessToken: "TF-SEED99",
+      isActive: true,
+      durationMinutes: 115,
+      startDate: now,
+      endDate: oneMonthLater,
+      audienceType: "NON_REGULAR_PARTNER",
+      partnerName: "Simulasi Internal",
+      questionPackId: questionPack.id,
+    },
   });
 
-  console.log(`✅ ${tokens.length} token di-generate:`);
-  tokens.forEach((t) => console.log(`   ${t}`));
+  console.log(
+    `✅ ExamSession: "${examSession.title}" (Token: ${examSession.accessToken}, Pack: ${questionPack.name})`
+  );
 
   console.log("\n🎉 Seeding selesai!");
   console.log(`\n📋 Kredensial Admin:`);
   console.log(`   Email:    ${adminEmail}`);
   console.log(`   Password: ${adminPassword}`);
   console.log(`\n🎓 Kredensial Peserta:`);
-  console.log(`   Email:    student@email.com`);
-  console.log(`   Password: password123`);
+  console.log(`   Email:    ${studentEmail}`);
+  console.log(`   Password: ${studentPassword}`);
 }
 
 main()
