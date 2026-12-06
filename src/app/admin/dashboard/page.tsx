@@ -1,77 +1,60 @@
-import { auth, signOut } from "@/lib/auth";
-import { redirect } from "next/navigation";
-import { getBatches } from "../actions";
+import { getBatches, getQuestionPackOptions } from "../actions";
 import { BatchTable } from "./batch-table";
 import { CreateBatchDialog } from "./create-batch-dialog";
-import { Button } from "@/components/ui/button";
 
 export default async function AdminDashboardPage() {
-  // Verifikasi session (double-check selain proxy)
-  const session = await auth();
-  if (!session?.user || session.user.role !== "ADMIN") {
-    redirect("/login");
-  }
+  const [batches, packs] = await Promise.all([
+    getBatches(),
+    getQuestionPackOptions(),
+  ]);
 
-  const batches = await getBatches();
+  const activeCount = batches.filter((b) => b.isActive).length;
+  const totalAttempts = batches.reduce((sum, b) => sum + b.attemptsCount, 0);
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">
-              Admin Control Panel
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              TOEFL CBT Prediction — Kelola batch dan token tes
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden text-sm text-muted-foreground sm:block">
-              {session.user.name}
-            </span>
-            <form
-              action={async () => {
-                "use server";
-                await signOut({ redirectTo: "/login" });
-              }}
-            >
-              <Button variant="outline" size="sm" type="submit">
-                Sign Out
-              </Button>
-            </form>
-          </div>
+    <div className="space-y-8">
+      {/* Page Title */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Manajemen Sesi Ujian
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Buat dan kelola sesi ujian, kode token akses, kunci jam harian WIB, dan form tambahan mitra.
+          </p>
         </div>
-      </header>
+        <CreateBatchDialog packs={packs} />
+      </div>
 
-      {/* Content */}
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        {/* Stats Cards */}
-        <div className="mb-8 grid gap-4 sm:grid-cols-3">
-          <div className="rounded-lg border bg-white p-4 shadow-sm">
-            <p className="text-sm text-muted-foreground">Total Batch</p>
-            <p className="text-3xl font-bold">{batches.length}</p>
-          </div>
-          <div className="rounded-lg border bg-white p-4 shadow-sm">
-            <p className="text-sm text-muted-foreground">Batch Aktif</p>
-            <p className="text-3xl font-bold text-green-600">
-              {batches.filter((b) => b.isActive).length}
-            </p>
-          </div>
+      {/* Stats Cards */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="rounded-lg border bg-white p-4 shadow-xs">
+          <p className="text-sm text-muted-foreground">Total Sesi Ujian</p>
+          <p className="text-3xl font-bold text-slate-900">{batches.length}</p>
+        </div>
+        <div className="rounded-lg border bg-white p-4 shadow-xs">
+          <p className="text-sm text-muted-foreground">Sesi Aktif</p>
+          <p className="text-3xl font-bold text-green-600">{activeCount}</p>
+        </div>
+        <div className="rounded-lg border bg-white p-4 shadow-xs">
+          <p className="text-sm text-muted-foreground">Total Peserta Masuk</p>
+          <p className="text-3xl font-bold text-blue-600">{totalAttempts}</p>
+        </div>
+      </div>
 
+      {/* ExamSession Table Section */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-slate-900">
+            Daftar Sesi Ujian
+          </h2>
+          <span className="text-xs text-muted-foreground">
+            {packs.length} paket soal tersedia di Bank Soal
+          </span>
         </div>
 
-        {/* Batch Table Section */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Daftar Batch</h2>
-            <CreateBatchDialog />
-          </div>
-
-          <BatchTable batches={batches} />
-        </div>
-      </main>
+        <BatchTable batches={batches} packs={packs} />
+      </div>
     </div>
   );
 }

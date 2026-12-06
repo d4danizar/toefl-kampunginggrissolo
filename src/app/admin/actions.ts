@@ -2,8 +2,10 @@
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import { revalidatePath } from "next/cache";
 import crypto from "crypto";
+import type { AudienceTypeValue } from "./session-constants";
 
 // ============================================================
 // Helper: Verifikasi admin session
@@ -17,19 +19,58 @@ async function requireAdmin() {
   return session;
 }
 
+const VALID_AUDIENCE_TYPES = new Set<string>([
+  "REGULAR_PLACEMENT",
+  "NON_REGULAR_PARTNER",
+]);
+
+const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function parseExtraFieldsKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const keys: string[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      keys.push(item.trim());
+    } else if (item && typeof item === "object" && "key" in item) {
+      const k = (item as { key?: unknown }).key;
+      if (typeof k === "string" && k.trim()) {
+        keys.push(k.trim());
+      }
+    }
+  }
+  return keys;
+}
+
 // ============================================================
 // Types
 // ============================================================
 
-export type BatchWithStats = {
+export type QuestionPackOption = {
   id: string;
   name: string;
-  description: string | null;
+  category: string;
+  scoringType: string;
+  regularQuestionCount: number;
+};
+
+export type BatchWithStats = {
+  id: string;
+  title: string;
+  accessToken: string;
   isActive: boolean;
-  sharedToken: string | null;
+  durationMinutes: number;
   startDate: Date | null;
   endDate: Date | null;
-  durationMinutes: number;
+  audienceType: AudienceTypeValue;
+  partnerName: string | null;
+  dailyWindowStart: string | null;
+  dailyWindowEnd: string | null;
+  extraFieldsConfig: string[];
+  questionPackId: string;
+  questionPackName: string;
+  questionPackCategory: string;
+  attemptsCount: number;
   createdAt: Date;
 };
 
@@ -39,7 +80,7 @@ export type ActionResult = {
 };
 
 // ============================================================
-// 1. getBatches — Ambil semua ExamSession
+// 1. Queries: ExamSessions & QuestionPack Options
 // ============================================================
 
 export async function getBatches(): Promise<BatchWithStats[]> {
@@ -47,34 +88,71 @@ export async function getBatches(): Promise<BatchWithStats[]> {
 
   const sessions = await prisma.examSession.findMany({
     orderBy: { createdAt: "desc" },
-    select: {
-      id: true,
-      title: true,
-      partnerName: true,
-      isActive: true,
-      accessToken: true,
-      startDate: true,
-      endDate: true,
-      durationMinutes: true,
-      createdAt: true,
+    include: {
+      questionPack: {
+        select: {
+          id: true,
+          name: true,
+          category: true,
+        },
+      },
+      _count: {
+        select: {
+          attempts: true,
+        },
+      },
     },
   });
 
   return sessions.map((s) => ({
     id: s.id,
-    name: s.title,
-    description: s.partnerName,
+    title: s.title,
+    accessToken: s.accessToken,
     isActive: s.isActive,
-    sharedToken: s.accessToken,
+    durationMinutes: s.durationMinutes,
     startDate: s.startDate,
     endDate: s.endDate,
-    durationMinutes: s.durationMinutes,
+    audienceType: s.audienceType,
+    partnerName: s.partnerName,
+    dailyWindowStart: s.dailyWindowStart,
+    dailyWindowEnd: s.dailyWindowEnd,
+    extraFieldsConfig: parseExtraFieldsKeys(s.extraFieldsConfig),
+    questionPackId: s.questionPackId,
+    questionPackName: s.questionPack.name,
+    questionPackCategory: s.questionPack.category,
+    attemptsCount: s._count.attempts,
     createdAt: s.createdAt,
   }));
 }
 
+export async function getQuestionPackOptions(): Promise<QuestionPackOption[]> {
+  await requireAdmin();
+
+  const packs = await prisma.questionPack.findMany({
+    orderBy: { createdAt: "desc" },
+    include: {
+      questions: {
+        select: {
+          isInstruction: true,
+          optionA: true,
+        },
+      },
+    },
+  });
+
+  return packs.map((pack) => ({
+    id: pack.id,
+    name: pack.name,
+    category: pack.category,
+    scoringType: pack.scoringType,
+    regularQuestionCount: pack.questions.filter(
+      (q) => !q.isInstruction && q.optionA !== "INSTRUCTION"
+    ).length,
+  }));
+}
+
 // ============================================================
-// 2. createBatch — Buat ExamSession baru (tautkan ke QuestionPack)
+// 2. createBatch — Buat ExamSession baru (Opsi A & Regular Placement)
 // ============================================================
 
 export async function createBatch(
@@ -84,59 +162,127 @@ export async function createBatch(
   try {
     await requireAdmin();
 
-    const name = formData.get("name") as string;
-    const description = formData.get("description") as string;
-    const startDate = formData.get("startDate") as string;
-    const endDate = formData.get("endDate") as string;
-    const durationMinutesStr = formData.get("durationMinutes") as string;
-    const durationMinutes = durationMinutesStr ? parseInt(durationMinutesStr, 10) : 115;
+    const title = ((formData.get("title") as string) || "").trim();
+    const questionPackId = ((formData.get("questionPackId") as string) || "").trim();
+    const rawAccessToken = ((formData.get("accessToken") as string) || "")
+      .trim()
+      .toUpperCase();
+    const durationMinutesStr = ((formData.get("durationMinutes") as string) || "").trim();
+    const durationMinutes = durationMinutesStr
+      ? parseInt(durationMinutesStr, 10)
+      : 115;
+    const isActive = formData.get("isActive") === "on" || formData.get("isActive") === "true";
 
-    // Validasi
-    if (!name || !startDate || !endDate) {
-      return { success: false, error: "Nama, tanggal mulai, dan tanggal selesai wajib diisi." };
+    const startDateStr = ((formData.get("startDate") as string) || "").trim();
+    const endDateStr = ((formData.get("endDate") as string) || "").trim();
+
+    const audienceType = (
+      (formData.get("audienceType") as string) || "NON_REGULAR_PARTNER"
+    ).trim();
+    const partnerName = ((formData.get("partnerName") as string) || "").trim();
+    const dailyWindowStart = (
+      (formData.get("dailyWindowStart") as string) || ""
+    ).trim();
+    const dailyWindowEnd = (
+      (formData.get("dailyWindowEnd") as string) || ""
+    ).trim();
+
+    const extraFields = formData
+      .getAll("extraFields")
+      .map((v) => String(v).trim())
+      .filter(Boolean);
+
+    // Validasi wajib
+    if (!title) {
+      return { success: false, error: "Judul sesi ujian wajib diisi." };
+    }
+    if (!questionPackId) {
+      return { success: false, error: "Pilih Paket Soal terlebih dahulu." };
+    }
+    if (Number.isNaN(durationMinutes) || durationMinutes < 1) {
+      return { success: false, error: "Durasi ujian minimal 1 menit." };
+    }
+    if (!VALID_AUDIENCE_TYPES.has(audienceType)) {
+      return { success: false, error: "Tipe audiens tidak valid." };
     }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-
-    if (end <= start) {
-      return { success: false, error: "Tanggal selesai harus setelah tanggal mulai." };
-    }
-
-    // Tautkan ke QuestionPack pertama yang tersedia (tanpa duplikasi soal JSON)
-    const defaultPack = await prisma.questionPack.findFirst({
-      orderBy: { createdAt: "asc" },
-      select: { id: true },
-    });
-
-    if (!defaultPack) {
+    // Validasi tanggal opsional
+    const startDate = startDateStr ? new Date(startDateStr) : null;
+    const endDate = endDateStr ? new Date(endDateStr) : null;
+    if (startDate && endDate && endDate <= startDate) {
       return {
         success: false,
-        error: "Belum ada paket soal (QuestionPack) di database. Jalankan seeding terlebih dahulu.",
+        error: "Tanggal selesai harus setelah tanggal mulai.",
       };
     }
 
-    const randomCode = crypto.randomBytes(3).toString("hex").toUpperCase();
-    const accessToken = `TF-${randomCode}`;
+    // Validasi jam harian WIB (opsional, tapi harus berpasangan jika diisi)
+    if ((dailyWindowStart && !dailyWindowEnd) || (!dailyWindowStart && dailyWindowEnd)) {
+      return {
+        success: false,
+        error: "Isi kedua jam operasional WIB (mulai & selesai) atau kosongkan keduanya.",
+      };
+    }
+    if (
+      dailyWindowStart &&
+      dailyWindowEnd &&
+      (!HHMM_REGEX.test(dailyWindowStart) || !HHMM_REGEX.test(dailyWindowEnd))
+    ) {
+      return {
+        success: false,
+        error: "Format jam operasional WIB harus HH:mm (contoh: 16:30).",
+      };
+    }
+
+    // Pastikan QuestionPack ada
+    const packExists = await prisma.questionPack.findUnique({
+      where: { id: questionPackId },
+      select: { id: true },
+    });
+    if (!packExists) {
+      return { success: false, error: "Paket soal yang dipilih tidak ditemukan." };
+    }
+
+    // Token: gunakan custom jika diketik, atau auto-generate
+    const accessToken =
+      rawAccessToken ||
+      `TF-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
     await prisma.examSession.create({
       data: {
-        title: name,
-        partnerName: description || null,
+        title,
         accessToken,
-        startDate: start,
-        endDate: end,
+        isActive,
         durationMinutes,
-        questionPackId: defaultPack.id,
+        startDate,
+        endDate,
+        audienceType: audienceType as AudienceTypeValue,
+        partnerName: partnerName || null,
+        dailyWindowStart: dailyWindowStart || null,
+        dailyWindowEnd: dailyWindowEnd || null,
+        extraFieldsConfig:
+          extraFields.length > 0 ? extraFields : Prisma.JsonNull,
+        questionPackId,
       },
     });
 
     revalidatePath("/admin/dashboard");
+    revalidatePath("/admin/packs");
     return { success: true };
   } catch (error) {
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
     }
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return {
+        success: false,
+        error: "Kode token tersebut sudah digunakan sesi lain. Gunakan kode yang berbeda.",
+      };
+    }
+    console.error("Create ExamSession error:", error);
     return { success: false, error: "Gagal membuat sesi ujian. Silakan coba lagi." };
   }
 }
@@ -146,14 +292,14 @@ export async function createBatch(
 // ============================================================
 
 export async function toggleBatchStatus(
-  batchId: string,
+  sessionId: string,
   isActive: boolean
 ): Promise<ActionResult> {
   try {
     await requireAdmin();
 
     await prisma.examSession.update({
-      where: { id: batchId },
+      where: { id: sessionId },
       data: { isActive },
     });
 
@@ -167,11 +313,16 @@ export async function toggleBatchStatus(
   }
 }
 
-export async function deleteBatch(batchId: string): Promise<ActionResult> {
+// ============================================================
+// 4. deleteBatch — Hapus ExamSession
+// ============================================================
+
+export async function deleteBatch(sessionId: string): Promise<ActionResult> {
   try {
     await requireAdmin();
-    await prisma.examSession.delete({ where: { id: batchId } });
+    await prisma.examSession.delete({ where: { id: sessionId } });
     revalidatePath("/admin/dashboard");
+    revalidatePath("/admin/packs");
     return { success: true };
   } catch (error) {
     if (error instanceof Error && error.message.includes("Unauthorized")) {
@@ -181,14 +332,20 @@ export async function deleteBatch(batchId: string): Promise<ActionResult> {
   }
 }
 
-export async function regenerateBatchToken(batchId: string): Promise<ActionResult> {
+// ============================================================
+// 5. regenerateBatchToken — Generate ulang accessToken
+// ============================================================
+
+export async function regenerateBatchToken(
+  sessionId: string
+): Promise<ActionResult> {
   try {
     await requireAdmin();
     const randomCode = crypto.randomBytes(3).toString("hex").toUpperCase();
     const accessToken = `TF-${randomCode}`;
 
     await prisma.examSession.update({
-      where: { id: batchId },
+      where: { id: sessionId },
       data: { accessToken },
     });
 
@@ -202,6 +359,10 @@ export async function regenerateBatchToken(batchId: string): Promise<ActionResul
   }
 }
 
+// ============================================================
+// 6. updateBatch — Update konfigurasi lengkap ExamSession
+// ============================================================
+
 export async function updateBatch(
   prevState: ActionResult,
   formData: FormData
@@ -209,42 +370,114 @@ export async function updateBatch(
   try {
     await requireAdmin();
 
-    const id = formData.get("id") as string;
-    const name = formData.get("name") as string;
-    const description = formData.get("description") as string;
-    const startDate = formData.get("startDate") as string;
-    const endDate = formData.get("endDate") as string;
-    const durationMinutesStr = formData.get("durationMinutes") as string;
-    const durationMinutes = durationMinutesStr ? parseInt(durationMinutesStr, 10) : 115;
+    const id = ((formData.get("id") as string) || "").trim();
+    const title = ((formData.get("title") as string) || "").trim();
+    const questionPackId = ((formData.get("questionPackId") as string) || "").trim();
+    const accessToken = ((formData.get("accessToken") as string) || "")
+      .trim()
+      .toUpperCase();
+    const durationMinutesStr = ((formData.get("durationMinutes") as string) || "").trim();
+    const durationMinutes = durationMinutesStr
+      ? parseInt(durationMinutesStr, 10)
+      : 115;
+    const isActive = formData.get("isActive") === "on" || formData.get("isActive") === "true";
 
-    if (!id || !name || !startDate || !endDate) {
-      return { success: false, error: "Data wajib tidak boleh kosong." };
+    const startDateStr = ((formData.get("startDate") as string) || "").trim();
+    const endDateStr = ((formData.get("endDate") as string) || "").trim();
+
+    const audienceType = (
+      (formData.get("audienceType") as string) || "NON_REGULAR_PARTNER"
+    ).trim();
+    const partnerName = ((formData.get("partnerName") as string) || "").trim();
+    const dailyWindowStart = (
+      (formData.get("dailyWindowStart") as string) || ""
+    ).trim();
+    const dailyWindowEnd = (
+      (formData.get("dailyWindowEnd") as string) || ""
+    ).trim();
+
+    const extraFields = formData
+      .getAll("extraFields")
+      .map((v) => String(v).trim())
+      .filter(Boolean);
+
+    if (!id || !title || !questionPackId || !accessToken) {
+      return {
+        success: false,
+        error: "Judul sesi, paket soal, dan kode token wajib diisi.",
+      };
     }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    if (Number.isNaN(durationMinutes) || durationMinutes < 1) {
+      return { success: false, error: "Durasi ujian minimal 1 menit." };
+    }
 
-    if (end <= start) {
-      return { success: false, error: "Tanggal selesai harus setelah tanggal mulai." };
+    if (!VALID_AUDIENCE_TYPES.has(audienceType)) {
+      return { success: false, error: "Tipe audiens tidak valid." };
+    }
+
+    const startDate = startDateStr ? new Date(startDateStr) : null;
+    const endDate = endDateStr ? new Date(endDateStr) : null;
+    if (startDate && endDate && endDate <= startDate) {
+      return {
+        success: false,
+        error: "Tanggal selesai harus setelah tanggal mulai.",
+      };
+    }
+
+    if ((dailyWindowStart && !dailyWindowEnd) || (!dailyWindowStart && dailyWindowEnd)) {
+      return {
+        success: false,
+        error: "Isi kedua jam operasional WIB (mulai & selesai) atau kosongkan keduanya.",
+      };
+    }
+    if (
+      dailyWindowStart &&
+      dailyWindowEnd &&
+      (!HHMM_REGEX.test(dailyWindowStart) || !HHMM_REGEX.test(dailyWindowEnd))
+    ) {
+      return {
+        success: false,
+        error: "Format jam operasional WIB harus HH:mm (contoh: 16:30).",
+      };
     }
 
     await prisma.examSession.update({
       where: { id },
       data: {
-        title: name,
-        partnerName: description || null,
-        startDate: start,
-        endDate: end,
+        title,
+        accessToken,
+        isActive,
         durationMinutes,
+        startDate,
+        endDate,
+        audienceType: audienceType as AudienceTypeValue,
+        partnerName: partnerName || null,
+        dailyWindowStart: dailyWindowStart || null,
+        dailyWindowEnd: dailyWindowEnd || null,
+        extraFieldsConfig:
+          extraFields.length > 0 ? extraFields : Prisma.JsonNull,
+        questionPackId,
       },
     });
 
     revalidatePath("/admin/dashboard");
+    revalidatePath("/admin/packs");
     return { success: true };
   } catch (error) {
     if (error instanceof Error && error.message.includes("Unauthorized")) {
       return { success: false, error: error.message };
     }
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return {
+        success: false,
+        error: "Kode token tersebut sudah digunakan sesi lain. Gunakan kode yang berbeda.",
+      };
+    }
+    console.error("Update ExamSession error:", error);
     return { success: false, error: "Gagal memperbarui sesi." };
   }
 }
