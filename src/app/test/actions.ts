@@ -7,6 +7,7 @@ import {
   isAttemptExpired,
   SUBMIT_GRACE_PERIOD_MS,
 } from "@/lib/exam-time";
+import { sendAttemptWebhookToErp } from "@/lib/erp";
 import { revalidatePath } from "next/cache";
 
 // ============================================================
@@ -236,8 +237,16 @@ export async function submitTest(
       },
     });
 
+    // Trigger ERP Webhook (aman dalam try-catch: tidak pernah menggagalkan submit utama)
+    try {
+      await sendAttemptWebhookToErp(attemptId);
+    } catch (webhookErr) {
+      console.error("ERP webhook trigger failed on submitTest:", webhookErr);
+    }
+
     revalidatePath("/dashboard");
     revalidatePath(`/result/${attemptId}`);
+    revalidatePath("/admin/results");
 
     return {
       success: true,

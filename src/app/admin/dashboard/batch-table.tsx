@@ -199,12 +199,17 @@ export function BatchTable({ batches, packs }: BatchTableProps) {
                   </div>
                 </TableCell>
 
-                {/* Jumlah Peserta */}
+                {/* Jumlah Peserta + Link Cepat ke Hasil Sesi */}
                 <TableCell>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                  <Link
+                    href={`/admin/results?sessionId=${batch.id}`}
+                    className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                    title="Lihat hasil & monitoring peserta sesi ini"
+                  >
                     <Users className="h-3 w-3" />
-                    {batch.attemptsCount}
-                  </span>
+                    <span>{batch.attemptsCount}</span>
+                    <span className="text-[10px] underline ml-0.5">Hasil</span>
+                  </Link>
                 </TableCell>
 
                 {/* Status Switch */}

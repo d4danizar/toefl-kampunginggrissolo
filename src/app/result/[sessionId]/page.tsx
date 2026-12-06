@@ -5,9 +5,11 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { PrintButton } from "./print-button";
 
 function formatDate(date: Date): string {
   return new Date(date).toLocaleDateString("id-ID", {
+    timeZone: "Asia/Jakarta",
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -17,6 +19,7 @@ function formatDate(date: Date): string {
 
 function formatTime(date: Date): string {
   return new Date(date).toLocaleTimeString("id-ID", {
+    timeZone: "Asia/Jakarta",
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -90,6 +93,13 @@ const SECTION_DISPLAY_NAMES: Record<string, string> = {
   VOCABULARY: "Vocabulary",
 };
 
+const META_LABELS: Record<string, string> = {
+  institution: "Asal Sekolah / Instansi",
+  schoolClass: "Kelas / Jenjang",
+  division: "Divisi / Jabatan",
+  domicile: "Domisili",
+};
+
 const SECTION_BAR_COLORS = [
   "bg-blue-500",
   "bg-indigo-500",
@@ -98,6 +108,31 @@ const SECTION_BAR_COLORS = [
   "bg-amber-500",
   "bg-rose-500",
 ];
+
+function extractParticipantMetaEntries(
+  raw: unknown
+): { key: string; label: string; value: string }[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const entries: { key: string; label: string; value: string }[] = [];
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const strVal =
+      typeof val === "string"
+        ? val.trim()
+        : val !== null && val !== undefined
+        ? String(val)
+        : "";
+    if (strVal) {
+      entries.push({
+        key,
+        label:
+          META_LABELS[key] ??
+          key.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()),
+        value: strVal,
+      });
+    }
+  }
+  return entries;
+}
 
 export default async function ResultPage({
   params,
@@ -149,7 +184,7 @@ export default async function ResultPage({
   });
 
   if (!testAttempt) {
-    redirect(isAdmin ? "/admin/dashboard" : "/dashboard");
+    redirect(isAdmin ? "/admin/results" : "/dashboard");
   }
 
   // Cek ownership: pemilik attempt ATAU ADMIN boleh mengakses
@@ -159,7 +194,7 @@ export default async function ResultPage({
 
   // Cek apakah tes sudah selesai
   if (testAttempt.status !== "COMPLETED") {
-    redirect(isAdmin ? "/admin/dashboard" : `/test/${testAttempt.id}`);
+    redirect(isAdmin ? "/admin/results" : `/test/${testAttempt.id}`);
   }
 
   // -------------------------------------------------------
@@ -218,54 +253,91 @@ export default async function ResultPage({
     READING: testAttempt.readingScore,
   };
 
+  const metaEntries = extractParticipantMetaEntries(testAttempt.participantMeta);
+  const reportNumber = `KIS-CBT-${testAttempt.id.slice(-8).toUpperCase()}`;
+
   // -------------------------------------------------------
-  // 4. Render Adaptif (ETS_TOEFL vs PERCENTAGE_LEVEL)
+  // 4. Render Laporan Hasil Siap Cetak / Mini E-Certificate
   // -------------------------------------------------------
   return (
-    <div className="min-h-screen bg-gray-50 py-8 px-4">
-      <div className="mx-auto max-w-2xl space-y-6">
-        {/* Certificate Card */}
-        <Card className="overflow-hidden">
-          {/* Header gradient */}
-          <div className="bg-gradient-to-r from-blue-600 to-indigo-700 px-6 py-8 text-center text-white">
-            <p className="text-sm font-medium uppercase tracking-widest opacity-80">
-              Hasil Ujian
+    <div className="min-h-screen bg-gray-50 py-8 px-4 print:min-h-0 print:bg-white print:p-0">
+      <div className="mx-auto max-w-2xl space-y-6 print:max-w-none print:space-y-0">
+        {/* Action Bar (disembunyikan saat cetak) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+          <Link href={isAdmin ? "/admin/results" : "/dashboard"}>
+            <Button variant="outline" size="lg">
+              {isAdmin ? "← Kembali ke Monitoring" : "← Kembali ke Dashboard"}
+            </Button>
+          </Link>
+          <PrintButton />
+        </div>
+
+        {/* Certificate / Official Score Report Card */}
+        <Card className="overflow-hidden border-2 border-slate-200 shadow-sm print:border print:border-slate-300 print:shadow-none print:rounded-none">
+          {/* Kop Resmi Kampung Inggris Solo */}
+          <div className="bg-gradient-to-r from-blue-700 to-indigo-800 px-6 py-7 text-center text-white print:py-6">
+            <p className="text-xs font-semibold uppercase tracking-[0.22em] text-blue-100">
+              Kampung Inggris Solo
             </p>
-            <h1 className="mt-2 text-2xl font-bold sm:text-3xl">
+            <p className="mt-0.5 text-[11px] text-blue-100/80">
+              Official Computer-Based Test Score Report
+            </p>
+            <div className="mx-auto my-3 h-px w-20 bg-white/30" />
+            <h1 className="text-2xl font-bold sm:text-3xl tracking-tight">
               {testAttempt.examSession.title}
             </h1>
-            <p className="mt-1 text-sm opacity-85">
+            <p className="mt-1 text-sm text-blue-100">
               {testAttempt.examSession.partnerName
                 ? `${testAttempt.examSession.partnerName} • ${testAttempt.examSession.questionPack.name}`
                 : testAttempt.examSession.questionPack.name}
             </p>
           </div>
 
-          <CardContent className="p-6 sm:p-8">
-            {/* Peserta info */}
-            <div className="mb-8 text-center">
-              <h2 className="text-xl font-bold text-gray-900">
+          <CardContent className="p-6 sm:p-8 print:p-6">
+            {/* Identitas Peserta */}
+            <div className="mb-6 text-center space-y-1">
+              <p className="text-xs uppercase tracking-widest text-muted-foreground">
+                Diberikan Kepada
+              </p>
+              <h2 className="text-2xl font-bold text-gray-900">
                 {testAttempt.user.name}
               </h2>
-              {testAttempt.user.institution && (
-                <p className="text-sm text-muted-foreground">
-                  {testAttempt.user.institution}
-                </p>
-              )}
-              {isAdmin && testAttempt.user.phone && (
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  WA: {testAttempt.user.phone}
-                </p>
-              )}
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                {testAttempt.user.phone && (
+                  <span>No. WA: {testAttempt.user.phone}</span>
+                )}
+                {testAttempt.user.institution && (
+                  <span>{testAttempt.user.institution}</span>
+                )}
+              </div>
             </div>
+
+            {/* Data Tambahan Mitra (participantMeta) jika ada */}
+            {metaEntries.length > 0 && (
+              <div className="mb-6 rounded-lg border bg-slate-50/70 px-4 py-3">
+                <div className="grid gap-2 text-xs sm:grid-cols-2">
+                  {metaEntries.map((item) => (
+                    <div
+                      key={item.key}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span className="text-muted-foreground">{item.label}</span>
+                      <span className="font-semibold text-slate-800 text-right">
+                        {item.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Total Score — Adaptif berdasarkan scoringType */}
             {isPercentageMode ? (
-              <div className="mb-8 text-center">
+              <div className="mb-7 text-center">
                 <div
                   className={`inline-block rounded-2xl border-2 px-10 py-6 ${percentageStyle.bgColor}`}
                 >
-                  <p className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     Skor Akhir
                   </p>
                   <p className="mt-1 text-6xl font-extrabold tracking-tight text-gray-900 sm:text-7xl">
@@ -274,7 +346,7 @@ export default async function ResultPage({
                   </p>
                   <div className="mt-3">
                     <span
-                      className={`inline-block rounded-full border bg-white/80 px-4 py-1 text-sm font-semibold ${percentageStyle.color}`}
+                      className={`inline-block rounded-full border bg-white/90 px-4 py-1 text-sm font-semibold ${percentageStyle.color}`}
                     >
                       Rekomendasi Level: {recommendedLevel}
                     </span>
@@ -282,36 +354,39 @@ export default async function ResultPage({
                 </div>
               </div>
             ) : (
-              <div className="mb-8 text-center">
+              <div className="mb-7 text-center">
                 <div
                   className={`inline-block rounded-2xl border-2 px-10 py-6 ${toeflLevel.bgColor}`}
                 >
-                  <p className="text-sm font-medium text-muted-foreground uppercase tracking-wider">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     Total Skor TOEFL Prediction
                   </p>
                   <p className="mt-1 text-6xl font-extrabold tracking-tight text-gray-900 sm:text-7xl">
                     {totalScore}
                   </p>
-                  <p className={`mt-2 text-sm font-semibold ${toeflLevel.color}`}>
+                  <p
+                    className={`mt-2 text-sm font-semibold ${toeflLevel.color}`}
+                  >
                     {toeflLevel.label}
                   </p>
                 </div>
               </div>
             )}
 
-            {/* Section scores — Dinamis untuk semua section yang ada pada QuestionPack */}
+            {/* Section scores — Dinamis untuk semua section pada QuestionPack */}
             <div
-              className={`mb-8 grid gap-4 ${
+              className={`mb-7 grid gap-4 ${
                 sectionStats.length === 1
-                  ? "sm:grid-cols-1 max-w-xs mx-auto"
+                  ? "grid-cols-1 max-w-xs mx-auto"
                   : sectionStats.length === 2
-                  ? "sm:grid-cols-2"
-                  : "sm:grid-cols-3"
+                  ? "grid-cols-2"
+                  : "grid-cols-3"
               }`}
             >
               {sectionStats.map((stat, idx) => {
                 const upper = stat.section.toUpperCase();
-                const displayName = SECTION_DISPLAY_NAMES[upper] ?? stat.section;
+                const displayName =
+                  SECTION_DISPLAY_NAMES[upper] ?? stat.section;
                 const color =
                   SECTION_BAR_COLORS[idx % SECTION_BAR_COLORS.length];
                 const scaledScore = !isPercentageMode
@@ -331,35 +406,35 @@ export default async function ResultPage({
               })}
             </div>
 
-            {/* Detail info */}
+            {/* Detail Pelaksanaan Ujian */}
             <div className="rounded-lg border bg-gray-50 p-4">
-              <h3 className="mb-3 text-sm font-semibold text-gray-700">
-                Detail Ujian
+              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-600">
+                Detail Pelaksanaan Ujian
               </h3>
               <div className="grid gap-2 text-sm sm:grid-cols-2">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Tanggal Ujian</span>
-                  <span className="font-medium">
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Tanggal Tes</span>
+                  <span className="font-medium text-right">
                     {formatDate(testAttempt.startedAt)}
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span className="text-muted-foreground">Waktu Mulai</span>
                   <span className="font-medium">
-                    {formatTime(testAttempt.startedAt)}
+                    {formatTime(testAttempt.startedAt)} WIB
                   </span>
                 </div>
                 {testAttempt.submittedAt && (
-                  <div className="flex justify-between">
+                  <div className="flex justify-between gap-2">
                     <span className="text-muted-foreground">
                       Waktu Selesai
                     </span>
                     <span className="font-medium">
-                      {formatTime(testAttempt.submittedAt)}
+                      {formatTime(testAttempt.submittedAt)} WIB
                     </span>
                   </div>
                 )}
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span className="text-muted-foreground">
                     Total Soal Dijawab
                   </span>
@@ -369,17 +444,16 @@ export default async function ResultPage({
                 </div>
               </div>
             </div>
+
+            {/* Footer Resmi Laporan Cetak */}
+            <div className="mt-6 pt-4 border-t border-dashed flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>No. Laporan: {reportNumber}</span>
+              <span>
+                Diterbitkan otomatis oleh Sistem CBT Kampung Inggris Solo
+              </span>
+            </div>
           </CardContent>
         </Card>
-
-        {/* Back button */}
-        <div className="text-center">
-          <Link href={isAdmin ? "/admin/dashboard" : "/dashboard"}>
-            <Button variant="outline" size="lg">
-              {isAdmin ? "← Kembali ke Admin Panel" : "← Kembali ke Dashboard"}
-            </Button>
-          </Link>
-        </div>
       </div>
     </div>
   );

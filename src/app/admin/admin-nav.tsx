@@ -21,7 +21,7 @@ const NAV_ITEMS = [
     href: "/admin/results",
     label: "Hasil & Monitoring",
     icon: BarChart3,
-    badge: "Segera",
+    badge: null,
   },
 ] as const;
 
