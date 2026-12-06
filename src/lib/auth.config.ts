@@ -47,7 +47,9 @@ export const authConfig = {
       // -------------------------------------------------------
       if (pathname.startsWith("/login") || pathname.startsWith("/register")) {
         if (isLoggedIn) {
-          return Response.redirect(new URL("/dashboard", nextUrl));
+          const role = (auth?.user as { role?: string })?.role;
+          const target = role === "ADMIN" ? "/admin/dashboard" : "/dashboard";
+          return Response.redirect(new URL(target, nextUrl));
         }
         return true;
       }
@@ -65,9 +67,13 @@ export const authConfig = {
       }
 
       // -------------------------------------------------------
-      // Protected pages (/dashboard/*, /test/*) — harus login
+      // Protected pages (/dashboard/*, /test/*, /result/*) — harus login
       // -------------------------------------------------------
-      if (pathname.startsWith("/dashboard") || pathname.startsWith("/test")) {
+      if (
+        pathname.startsWith("/dashboard") ||
+        pathname.startsWith("/test") ||
+        pathname.startsWith("/result")
+      ) {
         if (!isLoggedIn) return false; // → redirect ke /login
         return true;
       }

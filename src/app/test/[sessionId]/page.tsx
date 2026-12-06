@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { getAttemptExpiresAt } from "@/lib/exam-time";
 import { redirect } from "next/navigation";
 import { TestEngine } from "./test-engine";
 
@@ -43,10 +44,14 @@ export default async function TestPage({
       userId: true,
       examSessionId: true,
       answers: true,
+      lastActiveSection: true,
+      lastQuestionId: true,
       status: true,
       startedAt: true,
+      updatedAt: true,
       examSession: {
         select: {
+          title: true,
           durationMinutes: true,
           questionPackId: true,
         },
@@ -63,9 +68,9 @@ export default async function TestPage({
     redirect("/dashboard");
   }
 
-  // Cek apakah tes sudah selesai
+  // Cek apakah tes sudah selesai -> arahkan ke hasil
   if (testAttempt.status === "COMPLETED") {
-    redirect("/dashboard");
+    redirect(`/result/${testAttempt.id}`);
   }
 
   // -------------------------------------------------------
@@ -91,20 +96,31 @@ export default async function TestPage({
   });
 
   // -------------------------------------------------------
-  // 4. Parse initial answers jika ada (dari auto-save sebelumnya)
+  // 4. Parse initial answers & hitung batas waktu dari server
   // -------------------------------------------------------
   const initialAnswers: Record<string, string> =
     testAttempt.answers && typeof testAttempt.answers === "object"
       ? (testAttempt.answers as Record<string, string>)
       : {};
 
+  const durationMinutes = testAttempt.examSession.durationMinutes || 115;
+  const expiresAt = getAttemptExpiresAt(
+    testAttempt.startedAt,
+    durationMinutes
+  ).toISOString();
+  const serverNow = new Date().toISOString();
+
   return (
     <TestEngine
-      sessionId={testAttempt.id}
+      attemptId={testAttempt.id}
+      examTitle={testAttempt.examSession.title}
       questions={questions}
       initialAnswers={initialAnswers}
-      startTime={testAttempt.startedAt.toISOString()}
-      durationMinutes={testAttempt.examSession.durationMinutes || 115}
+      initialLastActiveSection={testAttempt.lastActiveSection}
+      initialLastQuestionId={testAttempt.lastQuestionId}
+      serverUpdatedAt={testAttempt.updatedAt.getTime()}
+      expiresAt={expiresAt}
+      serverNow={serverNow}
     />
   );
 }

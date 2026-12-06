@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition, useCallback } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  useCallback,
+} from "react";
+import { useRouter } from "next/navigation";
 import { useTestStore } from "@/store/useTestStore";
 import { saveProgress, submitTest } from "../actions";
 import type { SafeQuestion } from "./page";
@@ -14,7 +22,6 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -25,15 +32,19 @@ import {
 } from "@/components/ui/dialog";
 
 // ============================================================
-// Types
+// Types & Constants
 // ============================================================
 
 interface TestEngineProps {
-  sessionId: string;
+  attemptId: string;
+  examTitle: string;
   questions: SafeQuestion[];
   initialAnswers: Record<string, string>;
-  startTime: string;
-  durationMinutes: number;
+  initialLastActiveSection: string | null;
+  initialLastQuestionId: string | null;
+  serverUpdatedAt: number;
+  expiresAt: string;
+  serverNow: string;
 }
 
 const SECTION_LABELS: Record<string, string> = {
@@ -42,146 +53,88 @@ const SECTION_LABELS: Record<string, string> = {
   READING: "Reading",
 };
 
+const DEBOUNCE_SYNC_MS = 2_000; // Auto-sync 2 detik setelah interaksi terakhir
+const EMPTY_ANSWERS: Record<string, string> = {};
+
 const isInstructionItem = (q: SafeQuestion) =>
   q.isInstruction || q.optionA === "INSTRUCTION";
-
-const AUTO_SAVE_INTERVAL = 30_000; // 30 detik
 
 // ============================================================
 // Component
 // ============================================================
 
 export function TestEngine({
-  sessionId,
+  attemptId,
+  examTitle,
   questions,
   initialAnswers,
-  startTime,
-  durationMinutes,
+  initialLastActiveSection,
+  initialLastQuestionId,
+  serverUpdatedAt,
+  expiresAt,
+  serverNow,
 }: TestEngineProps) {
-  const { answers, isSaving, isDirty, setAnswer, initAnswers, setIsSaving, markSaved } =
-    useTestStore();
+  const router = useRouter();
+  const attemptCache = useTestStore((s) => s.answersByAttempt[attemptId]);
+  const initAttempt = useTestStore((s) => s.initAttempt);
+  const setAnswer = useTestStore((s) => s.setAnswer);
+  const setPosition = useTestStore((s) => s.setPosition);
+  const clearAttempt = useTestStore((s) => s.clearAttempt);
+  const setIsSaving = useTestStore((s) => s.setIsSaving);
+  const markSaved = useTestStore((s) => s.markSaved);
+
+  const answers = attemptCache?.answers ?? initialAnswers ?? EMPTY_ANSWERS;
+
   const [isSubmitting, startSubmitTransition] = useTransition();
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<string>("");
-  const answersRef = useRef(answers);
+  const [submitError, setSubmitError] = useState<string>("");
 
-  // Sync ref untuk auto-save interval
-  useEffect(() => {
-    answersRef.current = answers;
-  }, [answers]);
-
-  // Inisialisasi jawaban dari server (saat pertama load / refresh)
-  useEffect(() => {
-    initAnswers(initialAnswers);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const hasSubmittedRef = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clockOffsetRef = useRef<number>(
+    new Date(serverNow).getTime() - Date.now()
+  );
 
   // -------------------------------------------------------
-  // Auto-save setiap 30 detik
+  // Kelompokkan soal berdasarkan section (mengikuti orderIndex)
   // -------------------------------------------------------
-  const performSave = useCallback(async () => {
-    const currentAnswers = answersRef.current;
-    if (Object.keys(currentAnswers).length === 0) return;
+  const { questionsBySection, availableSections, regularQuestions } =
+    useMemo(() => {
+      const grouped: Record<string, SafeQuestion[]> = {};
+      const regular: SafeQuestion[] = [];
 
-    setIsSaving(true);
-    setSaveStatus("Menyimpan...");
-
-    const result = await saveProgress(sessionId, currentAnswers);
-
-    setIsSaving(false);
-    if (result.success) {
-      markSaved();
-      setSaveStatus("Tersimpan");
-      setTimeout(() => setSaveStatus(""), 3000);
-    } else {
-      setSaveStatus("Gagal menyimpan");
-      setTimeout(() => setSaveStatus(""), 5000);
-    }
-  }, [sessionId, setIsSaving, markSaved]);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      const store = useTestStore.getState();
-      if (store.isDirty && !store.isSaving) {
-        performSave();
-      }
-    }, AUTO_SAVE_INTERVAL);
-
-    return () => clearInterval(interval);
-  }, [performSave]);
-
-  // -------------------------------------------------------
-  // Timer & Auto-Submit
-  // -------------------------------------------------------
-  const EXAM_DURATION_MS = durationMinutes * 60 * 1000;
-  const [timeLeft, setTimeLeft] = useState<number>(EXAM_DURATION_MS);
-  const hasAutoSubmittedRef = useRef(false);
-
-  useEffect(() => {
-    const end = new Date(startTime).getTime() + EXAM_DURATION_MS;
-    let timerInterval: ReturnType<typeof setInterval> | undefined;
-
-    const tick = () => {
-      const now = new Date().getTime();
-      const remaining = Math.max(0, end - now);
-      setTimeLeft(remaining);
-
-      if (remaining === 0) {
-        if (timerInterval) clearInterval(timerInterval);
-        if (!hasAutoSubmittedRef.current) {
-          hasAutoSubmittedRef.current = true;
-          // Force submit when time is up
-          startSubmitTransition(async () => {
-            await submitTest(sessionId, answersRef.current);
-          });
+      for (const q of questions) {
+        if (!grouped[q.section]) {
+          grouped[q.section] = [];
         }
-        return false;
+        grouped[q.section].push(q);
+        if (!isInstructionItem(q)) {
+          regular.push(q);
+        }
       }
-      return true;
-    };
 
-    // Panggil sekali untuk inisialisasi awal, lalu set interval 1 detik jika waktu masih tersisa
-    const hasTimeRemaining = tick();
-    if (hasTimeRemaining) {
-      timerInterval = setInterval(tick, 1000);
-    }
-    return () => {
-      if (timerInterval) clearInterval(timerInterval);
-    };
-  }, [startTime, sessionId, EXAM_DURATION_MS]);
+      return {
+        questionsBySection: grouped,
+        availableSections: Object.keys(grouped),
+        regularQuestions: regular,
+      };
+    }, [questions]);
 
-  // Format MM:SS
-  const formatTime = (ms: number) => {
-    const totalSeconds = Math.floor(ms / 1000);
-    const m = Math.floor(totalSeconds / 60);
-    const s = totalSeconds % 60;
-    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
-  };
-
-  // -------------------------------------------------------
-  // Kelompokkan soal berdasarkan section (mengikuti urutan orderIndex)
-  // -------------------------------------------------------
-  const questionsBySection: Record<string, SafeQuestion[]> = {};
-  for (const q of questions) {
-    if (!questionsBySection[q.section]) {
-      questionsBySection[q.section] = [];
-    }
-    questionsBySection[q.section].push(q);
-  }
-
-  const availableSections = Object.keys(questionsBySection);
-
-  // -------------------------------------------------------
-  // Hitung progress (abaikan instruksi)
-  // -------------------------------------------------------
-  const regularQuestions = questions.filter((q) => !isInstructionItem(q));
+  // Hitung progress hanya untuk soal reguler milik attempt ini
   const totalQuestions = regularQuestions.length;
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = regularQuestions.filter((q) =>
+    Boolean(answers[q.id])
+  ).length;
 
-  // -------------------------------------------------------
-  // Smart Resume: Tentukan tab aktif & Auto-Scroll
-  // -------------------------------------------------------
+  // Tentukan tab awal (prioritaskan posisi terakhir dari DB)
   const [activeTab, setActiveTab] = useState<string>(() => {
+    if (
+      initialLastActiveSection &&
+      availableSections.includes(initialLastActiveSection)
+    ) {
+      return initialLastActiveSection;
+    }
     if (availableSections.length === 0) return "";
     for (const section of availableSections) {
       const sectionQuestions = questionsBySection[section].filter(
@@ -193,30 +146,272 @@ export function TestEngine({
     return availableSections[availableSections.length - 1];
   });
 
-  useEffect(() => {
-    if (!activeTab) return;
-    const sectionQuestions = questionsBySection[activeTab] || [];
-    const firstUnanswered = sectionQuestions.find(
-      (q) => !isInstructionItem(q) && !initialAnswers[q.id]
-    );
+  // Ref terbaru untuk sync/beacon/auto-submit tanpa stale closure
+  const latestStateRef = useRef<{
+    answers: Record<string, string>;
+    lastActiveSection: string | null;
+    lastQuestionId: string | null;
+  }>({
+    answers,
+    lastActiveSection: initialLastActiveSection ?? (activeTab || null),
+    lastQuestionId: initialLastQuestionId,
+  });
 
-    if (firstUnanswered) {
+  useEffect(() => {
+    latestStateRef.current = {
+      answers,
+      lastActiveSection: activeTab || attemptCache?.lastActiveSection || null,
+      lastQuestionId: attemptCache?.lastQuestionId ?? latestStateRef.current.lastQuestionId,
+    };
+  }, [answers, activeTab, attemptCache]);
+
+  // -------------------------------------------------------
+  // Submit Final (dipakai oleh tombol Submit & Auto-Submit)
+  // -------------------------------------------------------
+  const executeSubmit = useCallback(
+    (force = false) => {
+      if (hasSubmittedRef.current) return;
+      if (!force && isSubmitting) return;
+
+      hasSubmittedRef.current = true;
+      setSubmitError("");
+
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+
+      startSubmitTransition(async () => {
+        const result = await submitTest(
+          attemptId,
+          latestStateRef.current.answers
+        );
+
+        if (result.success && result.redirectTo) {
+          clearAttempt(attemptId);
+          router.replace(result.redirectTo);
+        } else {
+          hasSubmittedRef.current = false;
+          setSubmitError(result.error || "Gagal mengirim jawaban. Coba lagi.");
+        }
+      });
+    },
+    [attemptId, clearAttempt, isSubmitting, router]
+  );
+
+  // -------------------------------------------------------
+  // Sync ke Server (debounced 2 detik)
+  // -------------------------------------------------------
+  const performSync = useCallback(async () => {
+    if (hasSubmittedRef.current) return;
+
+    const payload = {
+      answers: latestStateRef.current.answers,
+      lastActiveSection: latestStateRef.current.lastActiveSection,
+      lastQuestionId: latestStateRef.current.lastQuestionId,
+    };
+
+    setIsSaving(true);
+    setSaveStatus("Menyimpan...");
+
+    const result = await saveProgress(attemptId, payload);
+    setIsSaving(false);
+
+    if (result.expired) {
+      setSaveStatus("Waktu habis — mengirim...");
+      executeSubmit(true);
+      return;
+    }
+
+    if (result.completed) {
+      clearAttempt(attemptId);
+      router.replace(`/result/${attemptId}`);
+      return;
+    }
+
+    if (result.success) {
+      markSaved(attemptId, result.updatedAt);
+      setSaveStatus("Tersimpan");
+      setTimeout(() => setSaveStatus(""), 2500);
+    } else {
+      setSaveStatus("Gagal sinkron (tersimpan lokal)");
+      setTimeout(() => setSaveStatus(""), 4000);
+    }
+  }, [attemptId, clearAttempt, executeSubmit, markSaved, router, setIsSaving]);
+
+  const scheduleDebouncedSync = useCallback(() => {
+    if (hasSubmittedRef.current) return;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      performSync();
+    }, DEBOUNCE_SYNC_MS);
+  }, [performSync]);
+
+  // -------------------------------------------------------
+  // Server-First Recovery saat mount & Auto-Scroll ke posisi terakhir
+  // -------------------------------------------------------
+  useEffect(() => {
+    const { resolved, hasNewerLocal } = initAttempt(attemptId, {
+      answers: initialAnswers,
+      lastActiveSection: initialLastActiveSection,
+      lastQuestionId: initialLastQuestionId,
+      serverUpdatedAt,
+    });
+
+    latestStateRef.current = {
+      answers: resolved.answers,
+      lastActiveSection: resolved.lastActiveSection,
+      lastQuestionId: resolved.lastQuestionId,
+    };
+
+    // Tentukan tab aktif dari hasil recovery
+    let targetTab = activeTab;
+    if (
+      resolved.lastActiveSection &&
+      availableSections.includes(resolved.lastActiveSection)
+    ) {
+      targetTab = resolved.lastActiveSection;
+      setActiveTab(targetTab);
+    }
+
+    // Tentukan target auto-scroll: prioritas lastQuestionId, fallback ke soal pertama yang belum dijawab
+    const sectionQuestions = questionsBySection[targetTab] || [];
+    const targetQuestionId =
+      resolved.lastQuestionId &&
+      sectionQuestions.some((q) => q.id === resolved.lastQuestionId)
+        ? resolved.lastQuestionId
+        : sectionQuestions.find(
+            (q) => !isInstructionItem(q) && !resolved.answers[q.id]
+          )?.id;
+
+    if (targetQuestionId) {
       setTimeout(() => {
-        const el = document.getElementById(`q-${firstUnanswered.id}`);
+        const el = document.getElementById(`q-${targetQuestionId}`);
         if (el) {
           el.scrollIntoView({ behavior: "smooth", block: "center" });
         }
-      }, 500);
+      }, 350);
     }
-  }, []); // Run ONCE on mount
+
+    // Jika cache lokal attempt ini lebih baru dari DB, langsung sinkronkan ke server
+    if (hasNewerLocal) {
+      performSync();
+    }
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attemptId]);
 
   // -------------------------------------------------------
-  // Handle submit
+  // Beacon Flush saat tab disembunyikan / ditutup (visibilitychange & pagehide)
   // -------------------------------------------------------
-  function handleSubmit() {
-    startSubmitTransition(async () => {
-      await submitTest(sessionId, answers);
-    });
+  useEffect(() => {
+    const flushWithBeacon = () => {
+      if (hasSubmittedRef.current) return;
+      const store = useTestStore.getState();
+      if (!store.isDirty) return;
+
+      const body = JSON.stringify({
+        answers: latestStateRef.current.answers,
+        lastActiveSection: latestStateRef.current.lastActiveSection,
+        lastQuestionId: latestStateRef.current.lastQuestionId,
+      });
+
+      if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+        const blob = new Blob([body], { type: "application/json" });
+        navigator.sendBeacon(`/api/test/${attemptId}/sync`, blob);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushWithBeacon();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", flushWithBeacon);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", flushWithBeacon);
+    };
+  }, [attemptId]);
+
+  // -------------------------------------------------------
+  // Timer berbasis serverNow & expiresAt + Auto-Submit (TDZ-safe)
+  // -------------------------------------------------------
+  const expiresAtMs = useMemo(() => new Date(expiresAt).getTime(), [expiresAt]);
+
+  const [timeLeft, setTimeLeft] = useState<number>(() =>
+    Math.max(0, expiresAtMs - new Date(serverNow).getTime())
+  );
+
+  useEffect(() => {
+    let timerInterval: ReturnType<typeof setInterval> | undefined;
+
+    const tick = () => {
+      const estimatedServerNow = Date.now() + clockOffsetRef.current;
+      const remaining = Math.max(0, expiresAtMs - estimatedServerNow);
+      setTimeLeft(remaining);
+
+      if (remaining === 0) {
+        if (timerInterval) clearInterval(timerInterval);
+        executeSubmit(true);
+        return false;
+      }
+      return true;
+    };
+
+    const hasTimeRemaining = tick();
+    if (hasTimeRemaining) {
+      timerInterval = setInterval(tick, 1000);
+    }
+
+    return () => {
+      if (timerInterval) clearInterval(timerInterval);
+    };
+  }, [expiresAtMs, executeSubmit]);
+
+  // Format MM:SS
+  const formatTime = (ms: number) => {
+    const totalSeconds = Math.floor(ms / 1000);
+    const m = Math.floor(totalSeconds / 60);
+    const s = totalSeconds % 60;
+    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  };
+
+  // -------------------------------------------------------
+  // Interaksi Jawaban & Pindah Section -> Trigger Debounced Sync
+  // -------------------------------------------------------
+  function handleAnswerChange(section: string, questionId: string, answer: string) {
+    setAnswer(attemptId, questionId, answer, section);
+    latestStateRef.current = {
+      answers: { ...latestStateRef.current.answers, [questionId]: answer },
+      lastActiveSection: section,
+      lastQuestionId: questionId,
+    };
+    scheduleDebouncedSync();
+  }
+
+  function handleTabChange(nextSection: string) {
+    setActiveTab(nextSection);
+    const firstRegularInSection =
+      questionsBySection[nextSection]?.find((q) => !isInstructionItem(q))?.id ??
+      null;
+    setPosition(attemptId, nextSection, firstRegularInSection);
+    latestStateRef.current = {
+      ...latestStateRef.current,
+      lastActiveSection: nextSection,
+      lastQuestionId: firstRegularInSection,
+    };
+    scheduleDebouncedSync();
   }
 
   // -------------------------------------------------------
@@ -228,9 +423,7 @@ export function TestEngine({
       <header className="sticky top-0 z-40 border-b bg-white shadow-sm">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3 sm:px-6">
           <div>
-            <h1 className="text-lg font-bold tracking-tight">
-              TOEFL Prediction Test
-            </h1>
+            <h1 className="text-lg font-bold tracking-tight">{examTitle}</h1>
             <div className="flex items-center gap-3 text-sm text-muted-foreground">
               <span>
                 {answeredCount}/{totalQuestions} terjawab
@@ -240,7 +433,7 @@ export function TestEngine({
                   className={`text-xs ${
                     saveStatus === "Tersimpan"
                       ? "text-green-600"
-                      : saveStatus === "Gagal menyimpan"
+                      : saveStatus.startsWith("Gagal")
                       ? "text-red-600"
                       : "text-yellow-600"
                   }`}
@@ -253,7 +446,13 @@ export function TestEngine({
 
           <div className="flex items-center gap-4">
             {/* Timer */}
-            <div className={`text-lg font-mono font-bold px-3 py-1 rounded-md border ${timeLeft < 300000 ? "text-red-600 bg-red-50 border-red-200 animate-pulse" : "text-slate-700 bg-slate-100 border-slate-200"}`}>
+            <div
+              className={`text-lg font-mono font-bold px-3 py-1 rounded-md border ${
+                timeLeft < 300000
+                  ? "text-red-600 bg-red-50 border-red-200 animate-pulse"
+                  : "text-slate-700 bg-slate-100 border-slate-200"
+              }`}
+            >
               {formatTime(timeLeft)}
             </div>
 
@@ -264,42 +463,47 @@ export function TestEngine({
               >
                 Submit Ujian
               </DialogTrigger>
-            <DialogContent className="sm:max-w-sm">
-              <DialogHeader>
-                <DialogTitle>Konfirmasi Submit</DialogTitle>
-                <DialogDescription>
-                  Anda telah menjawab {answeredCount} dari {totalQuestions}{" "}
-                  soal.
-                  {answeredCount < totalQuestions && (
-                    <>
-                      {" "}
-                      Masih ada{" "}
-                      <strong>{totalQuestions - answeredCount} soal</strong>{" "}
-                      yang belum dijawab.
-                    </>
-                  )}
-                  {" "}Apakah Anda yakin ingin mengirim jawaban? Tindakan ini
-                  tidak dapat dibatalkan.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button
-                  variant="outline"
-                  onClick={() => setSubmitDialogOpen(false)}
-                  disabled={isSubmitting}
-                >
-                  Kembali
-                </Button>
-                <Button
-                  variant="destructive"
-                  onClick={handleSubmit}
-                  disabled={isSubmitting}
-                >
-                  {isSubmitting ? "Mengirim..." : "Ya, Submit Sekarang"}
-                </Button>
-              </div>
-            </DialogContent>
-          </Dialog>
+              <DialogContent className="sm:max-w-sm">
+                <DialogHeader>
+                  <DialogTitle>Konfirmasi Submit</DialogTitle>
+                  <DialogDescription>
+                    Anda telah menjawab {answeredCount} dari {totalQuestions}{" "}
+                    soal.
+                    {answeredCount < totalQuestions && (
+                      <>
+                        {" "}
+                        Masih ada{" "}
+                        <strong>{totalQuestions - answeredCount} soal</strong>{" "}
+                        yang belum dijawab.
+                      </>
+                    )}{" "}
+                    Apakah Anda yakin ingin mengirim jawaban? Tindakan ini tidak
+                    dapat dibatalkan.
+                  </DialogDescription>
+                </DialogHeader>
+                {submitError && (
+                  <p className="text-sm text-red-600 bg-red-50 p-2 rounded border border-red-200">
+                    {submitError}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => setSubmitDialogOpen(false)}
+                    disabled={isSubmitting}
+                  >
+                    Kembali
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    onClick={() => executeSubmit(false)}
+                    disabled={isSubmitting}
+                  >
+                    {isSubmitting ? "Mengirim..." : "Ya, Submit Sekarang"}
+                  </Button>
+                </div>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
 
@@ -329,15 +533,16 @@ export function TestEngine({
             </CardContent>
           </Card>
         ) : (
-          <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList className="mb-6 w-full justify-start">
+          <Tabs value={activeTab} onValueChange={handleTabChange}>
+            <TabsList className="mb-6 w-full justify-start flex-wrap h-auto">
               {availableSections.map((section) => {
-                const sectionAnswered = questionsBySection[section].filter(
-                  (q) => answers[q.id]
-                ).length;
-                const sectionTotal = questionsBySection[section].filter(
+                const sectionRegular = questionsBySection[section].filter(
                   (q) => !isInstructionItem(q)
+                );
+                const sectionAnswered = sectionRegular.filter((q) =>
+                  Boolean(answers[q.id])
                 ).length;
+                const sectionTotal = sectionRegular.length;
 
                 return (
                   <TabsTrigger key={section} value={section}>
@@ -353,28 +558,31 @@ export function TestEngine({
             {availableSections.map((section) => {
               let questionCounter = 1;
               return (
-              <TabsContent key={section} value={section}>
-                <div className="space-y-6">
-                  {questionsBySection[section].map((question) => {
-                    const isInstruction = isInstructionItem(question);
-                    const currentNumber = isInstruction ? 0 : questionCounter++;
+                <TabsContent key={section} value={section}>
+                  <div className="space-y-6">
+                    {questionsBySection[section].map((question) => {
+                      const isInstruction = isInstructionItem(question);
+                      const currentNumber = isInstruction
+                        ? 0
+                        : questionCounter++;
 
-                    return (
-                      <QuestionCard
-                        key={question.id}
-                        question={question}
-                        number={currentNumber}
-                        selectedAnswer={answers[question.id] || ""}
-                        onAnswerChange={(answer) =>
-                          setAnswer(question.id, answer)
-                        }
-                        isInstruction={isInstruction}
-                      />
-                    );
-                  })}
-                </div>
-              </TabsContent>
-            )})}
+                      return (
+                        <QuestionCard
+                          key={question.id}
+                          question={question}
+                          number={currentNumber}
+                          selectedAnswer={answers[question.id] || ""}
+                          onAnswerChange={(answer) =>
+                            handleAnswerChange(section, question.id, answer)
+                          }
+                          isInstruction={isInstruction}
+                        />
+                      );
+                    })}
+                  </div>
+                </TabsContent>
+              );
+            })}
           </Tabs>
         )}
       </main>
@@ -401,7 +609,10 @@ function QuestionCard({
 }) {
   if (isInstruction) {
     return (
-      <Card id={`q-${question.id}`} className="border-l-4 border-l-blue-500 shadow-sm bg-blue-50/50 mb-8">
+      <Card
+        id={`q-${question.id}`}
+        className="border-l-4 border-l-blue-500 shadow-sm bg-blue-50/50 mb-8"
+      >
         <CardContent className="p-6">
           <div className="prose prose-sm sm:prose-base max-w-none text-blue-900">
             {question.text.split("\n").map((line, i) => (
@@ -418,7 +629,12 @@ function QuestionCard({
           </div>
           {question.audioUrl && (
             <div className="mt-4 rounded-lg bg-white p-3 border border-blue-100 shadow-sm">
-              <audio controls src={question.audioUrl} className="w-full" preload="none">
+              <audio
+                controls
+                src={question.audioUrl}
+                className="w-full"
+                preload="none"
+              >
                 Browser Anda tidak mendukung pemutar audio.
               </audio>
             </div>
@@ -445,8 +661,8 @@ function QuestionCard({
         <p className="text-sm leading-relaxed sm:text-base">{question.text}</p>
       </div>
 
-      {/* Audio player for LISTENING section */}
-      {question.section === "LISTENING" && question.audioUrl && (
+      {/* Audio player */}
+      {question.audioUrl && (
         <div className="mb-4 rounded-lg bg-gray-50 p-3">
           <audio
             controls
@@ -506,9 +722,7 @@ function QuestionCard({
               </div>
             </div>
             {/* Question Content */}
-            <div>
-              {questionContent}
-            </div>
+            <div>{questionContent}</div>
           </div>
         ) : (
           questionContent
