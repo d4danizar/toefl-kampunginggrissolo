@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getAttemptExpiresAt } from "@/lib/exam-time";
+import { isInstructionCard } from "@/lib/question-utils";
 import { redirect } from "next/navigation";
 import { TestEngine } from "./test-engine";
 
@@ -74,9 +75,11 @@ export default async function TestPage({
   }
 
   // -------------------------------------------------------
-  // 3. Ambil questions dari QuestionPack tertaut (TANPA correctAnswer!)
+  // 3. Ambil questions dari QuestionPack tertaut
+  //    correctAnswer hanya dibaca di server untuk deteksi kartu instruksi defensif
+  //    dan TIDAK PERNAH dikirim ke client!
   // -------------------------------------------------------
-  const questions: SafeQuestion[] = await prisma.question.findMany({
+  const rawQuestions = await prisma.question.findMany({
     where: { questionPackId: testAttempt.examSession.questionPackId },
     select: {
       id: true,
@@ -90,10 +93,24 @@ export default async function TestPage({
       optionB: true,
       optionC: true,
       optionD: true,
-      // correctAnswer TIDAK di-select — mencegah kecurangan
+      correctAnswer: true,
     },
     orderBy: [{ orderIndex: "asc" }],
   });
+
+  const questions: SafeQuestion[] = rawQuestions.map((q) => ({
+    id: q.id,
+    text: q.text,
+    section: q.section,
+    orderIndex: q.orderIndex,
+    isInstruction: isInstructionCard(q),
+    passage: q.passage,
+    audioUrl: q.audioUrl,
+    optionA: q.optionA,
+    optionB: q.optionB,
+    optionC: q.optionC,
+    optionD: q.optionD,
+  }));
 
   // -------------------------------------------------------
   // 4. Parse initial answers & hitung batas waktu dari server

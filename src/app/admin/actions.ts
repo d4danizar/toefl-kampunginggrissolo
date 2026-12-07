@@ -3,6 +3,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
+import { filterRealQuestions } from "@/lib/question-utils";
 import { revalidatePath } from "next/cache";
 import crypto from "crypto";
 import type { AudienceTypeValue } from "./session-constants";
@@ -135,6 +136,7 @@ export async function getQuestionPackOptions(): Promise<QuestionPackOption[]> {
         select: {
           isInstruction: true,
           optionA: true,
+          correctAnswer: true,
         },
       },
     },
@@ -145,9 +147,7 @@ export async function getQuestionPackOptions(): Promise<QuestionPackOption[]> {
     name: pack.name,
     category: pack.category,
     scoringType: pack.scoringType,
-    regularQuestionCount: pack.questions.filter(
-      (q) => !q.isInstruction && q.optionA !== "INSTRUCTION"
-    ).length,
+    regularQuestionCount: filterRealQuestions(pack.questions).length,
   }));
 }
 

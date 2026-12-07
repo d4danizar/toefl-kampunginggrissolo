@@ -3,6 +3,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { gradeAttempt } from "@/lib/scoring";
+import { filterRealQuestions } from "@/lib/question-utils";
 import {
   isAttemptExpired,
   SUBMIT_GRACE_PERIOD_MS,
@@ -171,21 +172,21 @@ export async function submitTest(
       };
     }
 
-    // Ambil seluruh soal non-instruksi dari QuestionPack tertaut
-    const questions = await prisma.question.findMany({
+    // Ambil seluruh item pada QuestionPack lalu saring hanya soal riil (single source of truth)
+    const allPackItems = await prisma.question.findMany({
       where: {
         questionPackId: testAttempt.examSession.questionPackId,
-        isInstruction: false,
-        optionA: { not: "INSTRUCTION" },
       },
       select: {
         id: true,
         section: true,
+        optionA: true,
         correctAnswer: true,
         isInstruction: true,
       },
     });
 
+    const questions = filterRealQuestions(allPackItems);
     const validQuestionIds = new Set(questions.map((q) => q.id));
 
     // Validasi batas waktu server dengan grace period 30 detik untuk latensi jaringan.

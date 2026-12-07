@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { useTestStore } from "@/store/useTestStore";
+import { isInstructionCard, filterRealQuestions } from "@/lib/question-utils";
 import { saveProgress, submitTest } from "../actions";
 import type { SafeQuestion } from "./page";
 
@@ -56,9 +57,6 @@ const SECTION_LABELS: Record<string, string> = {
 const DEBOUNCE_SYNC_MS = 2_000; // Auto-sync 2 detik setelah interaksi terakhir
 const EMPTY_ANSWERS: Record<string, string> = {};
 
-const isInstructionItem = (q: SafeQuestion) =>
-  q.isInstruction || q.optionA === "INSTRUCTION";
-
 // ============================================================
 // Component
 // ============================================================
@@ -99,29 +97,32 @@ export function TestEngine({
   // -------------------------------------------------------
   // Kelompokkan soal berdasarkan section (mengikuti orderIndex)
   // -------------------------------------------------------
-  const { questionsBySection, availableSections, regularQuestions } =
-    useMemo(() => {
-      const grouped: Record<string, SafeQuestion[]> = {};
-      const regular: SafeQuestion[] = [];
+  const {
+    questionsBySection,
+    availableSections,
+    regularQuestions,
+    regularQuestionIds,
+  } = useMemo(() => {
+    const grouped: Record<string, SafeQuestion[]> = {};
 
-      for (const q of questions) {
-        if (!grouped[q.section]) {
-          grouped[q.section] = [];
-        }
-        grouped[q.section].push(q);
-        if (!isInstructionItem(q)) {
-          regular.push(q);
-        }
+    for (const q of questions) {
+      if (!grouped[q.section]) {
+        grouped[q.section] = [];
       }
+      grouped[q.section].push(q);
+    }
 
-      return {
-        questionsBySection: grouped,
-        availableSections: Object.keys(grouped),
-        regularQuestions: regular,
-      };
-    }, [questions]);
+    const regular = filterRealQuestions(questions);
 
-  // Hitung progress hanya untuk soal reguler milik attempt ini
+    return {
+      questionsBySection: grouped,
+      availableSections: Object.keys(grouped),
+      regularQuestions: regular,
+      regularQuestionIds: new Set(regular.map((q) => q.id)),
+    };
+  }, [questions]);
+
+  // Hitung progress hanya untuk soal riil (bukan kartu instruksi) milik attempt ini
   const totalQuestions = regularQuestions.length;
   const answeredCount = regularQuestions.filter((q) =>
     Boolean(answers[q.id])
@@ -137,9 +138,7 @@ export function TestEngine({
     }
     if (availableSections.length === 0) return "";
     for (const section of availableSections) {
-      const sectionQuestions = questionsBySection[section].filter(
-        (q) => !isInstructionItem(q)
-      );
+      const sectionQuestions = filterRealQuestions(questionsBySection[section]);
       const isCompleted = sectionQuestions.every((q) => initialAnswers[q.id]);
       if (!isCompleted) return section;
     }
@@ -276,14 +275,14 @@ export function TestEngine({
       setActiveTab(targetTab);
     }
 
-    // Tentukan target auto-scroll: prioritas lastQuestionId, fallback ke soal pertama yang belum dijawab
+    // Tentukan target auto-scroll: prioritas lastQuestionId, fallback ke soal riil pertama yang belum dijawab
     const sectionQuestions = questionsBySection[targetTab] || [];
     const targetQuestionId =
       resolved.lastQuestionId &&
       sectionQuestions.some((q) => q.id === resolved.lastQuestionId)
         ? resolved.lastQuestionId
-        : sectionQuestions.find(
-            (q) => !isInstructionItem(q) && !resolved.answers[q.id]
+        : filterRealQuestions(sectionQuestions).find(
+            (q) => !resolved.answers[q.id]
           )?.id;
 
     if (targetQuestionId) {
@@ -391,6 +390,9 @@ export function TestEngine({
   // Interaksi Jawaban & Pindah Section -> Trigger Debounced Sync
   // -------------------------------------------------------
   function handleAnswerChange(section: string, questionId: string, answer: string) {
+    // Proteksi defensif: kartu instruksi tidak pernah boleh menyimpan jawaban
+    if (!regularQuestionIds.has(questionId)) return;
+
     setAnswer(attemptId, questionId, answer, section);
     latestStateRef.current = {
       answers: { ...latestStateRef.current.answers, [questionId]: answer },
@@ -403,8 +405,7 @@ export function TestEngine({
   function handleTabChange(nextSection: string) {
     setActiveTab(nextSection);
     const firstRegularInSection =
-      questionsBySection[nextSection]?.find((q) => !isInstructionItem(q))?.id ??
-      null;
+      filterRealQuestions(questionsBySection[nextSection] ?? [])[0]?.id ?? null;
     setPosition(attemptId, nextSection, firstRegularInSection);
     latestStateRef.current = {
       ...latestStateRef.current,
@@ -536,8 +537,8 @@ export function TestEngine({
           <Tabs value={activeTab} onValueChange={handleTabChange}>
             <TabsList className="mb-6 w-full justify-start flex-wrap h-auto">
               {availableSections.map((section) => {
-                const sectionRegular = questionsBySection[section].filter(
-                  (q) => !isInstructionItem(q)
+                const sectionRegular = filterRealQuestions(
+                  questionsBySection[section]
                 );
                 const sectionAnswered = sectionRegular.filter((q) =>
                   Boolean(answers[q.id])
@@ -561,7 +562,7 @@ export function TestEngine({
                 <TabsContent key={section} value={section}>
                   <div className="space-y-6">
                     {questionsBySection[section].map((question) => {
-                      const isInstruction = isInstructionItem(question);
+                      const isInstruction = isInstructionCard(question);
                       const currentNumber = isInstruction
                         ? 0
                         : questionCounter++;

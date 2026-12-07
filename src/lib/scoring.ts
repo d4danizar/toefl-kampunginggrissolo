@@ -1,3 +1,11 @@
+import {
+  isInstructionCard,
+  filterRealQuestions,
+  type InstructionCheckable,
+} from "./question-utils";
+
+export { isInstructionCard, filterRealQuestions };
+
 // ============================================================
 // Dual Scoring Engine:
 // 1. ETS_TOEFL (Skala TOEFL ITP 310–677 dengan penskalaan proporsional)
@@ -14,6 +22,9 @@ export type ToeflScore = {
   listeningCorrect: number;
   structureCorrect: number;
   readingCorrect: number;
+  listeningTotal?: number;
+  structureTotal?: number;
+  readingTotal?: number;
 };
 
 export type PercentageLevelScore = {
@@ -23,11 +34,10 @@ export type PercentageLevelScore = {
   recommendedLevel: string;
 };
 
-export type GradableQuestion = {
+export type GradableQuestion = InstructionCheckable & {
   id: string;
   section: string;
   correctAnswer: string;
-  isInstruction?: boolean;
 };
 
 export type AttemptGradeResult = {
@@ -84,6 +94,7 @@ function scaleCorrectCount(
 
   // Jika jumlah soal pada section lebih sedikit dari standar ETS (mis. Reading 30/50),
   // lakukan penskalaan proporsional agar skor tetap fair terhadap tabel konversi ETS.
+  // Jika sudah sesuai standar (mis. Listening 50/50 atau Structure 40/40), TIDAK diskalakan.
   if (totalInSection < standardCount) {
     return Math.round((correct / totalInSection) * standardCount);
   }
@@ -100,6 +111,14 @@ function lookupScore(
   return table[clamped] ?? table[table.length - 1];
 }
 
+// ------------------------------------------------------------
+// calculateToeflScore (mendukung input array soal maupun angka)
+// ------------------------------------------------------------
+
+export function calculateToeflScore(
+  questions: readonly GradableQuestion[],
+  answers: Record<string, string>
+): ToeflScore;
 export function calculateToeflScore(
   correctListening: number,
   correctStructure: number,
@@ -109,20 +128,76 @@ export function calculateToeflScore(
     structure?: number;
     reading?: number;
   }
+): ToeflScore;
+export function calculateToeflScore(
+  arg1: readonly GradableQuestion[] | number,
+  arg2: Record<string, string> | number,
+  arg3?: number,
+  sectionTotals?: {
+    listening?: number;
+    structure?: number;
+    reading?: number;
+  }
 ): ToeflScore {
+  let correctListening = 0;
+  let correctStructure = 0;
+  let correctReading = 0;
+  let totals = sectionTotals;
+
+  if (Array.isArray(arg1)) {
+    // Saring kartu instruksi SEBELUM menghitung benar/total per section
+    const realQuestions = filterRealQuestions(arg1);
+    const answers = (arg2 as Record<string, string>) || {};
+
+    let totalListening = 0;
+    let totalStructure = 0;
+    let totalReading = 0;
+
+    for (const q of realQuestions) {
+      const userAnswer = answers[q.id]?.trim().toUpperCase();
+      const expectedAnswer = q.correctAnswer.trim().toUpperCase();
+      const isCorrect = Boolean(userAnswer && userAnswer === expectedAnswer);
+
+      switch (q.section.trim().toUpperCase()) {
+        case "LISTENING":
+          totalListening++;
+          if (isCorrect) correctListening++;
+          break;
+        case "STRUCTURE":
+          totalStructure++;
+          if (isCorrect) correctStructure++;
+          break;
+        case "READING":
+          totalReading++;
+          if (isCorrect) correctReading++;
+          break;
+      }
+    }
+
+    totals = {
+      listening: totalListening,
+      structure: totalStructure,
+      reading: totalReading,
+    };
+  } else {
+    correctListening = arg1 as number;
+    correctStructure = arg2 as number;
+    correctReading = arg3 ?? 0;
+  }
+
   const scaledListening = scaleCorrectCount(
     correctListening,
-    sectionTotals?.listening,
+    totals?.listening,
     STANDARD_LISTENING_QUESTIONS
   );
   const scaledStructure = scaleCorrectCount(
     correctStructure,
-    sectionTotals?.structure,
+    totals?.structure,
     STANDARD_STRUCTURE_QUESTIONS
   );
   const scaledReading = scaleCorrectCount(
     correctReading,
-    sectionTotals?.reading,
+    totals?.reading,
     STANDARD_READING_QUESTIONS
   );
 
@@ -155,6 +230,9 @@ export function calculateToeflScore(
     listeningCorrect: correctListening,
     structureCorrect: correctStructure,
     readingCorrect: correctReading,
+    listeningTotal: totals?.listening,
+    structureTotal: totals?.structure,
+    readingTotal: totals?.reading,
   };
 }
 
@@ -166,10 +244,43 @@ export function getRecommendedLevel(percentage: number): string {
   return "Upper-Intermediate (B2+)";
 }
 
+// ------------------------------------------------------------
+// calculatePercentageScore (mendukung input array soal maupun angka)
+// ------------------------------------------------------------
+
+export function calculatePercentageScore(
+  questions: readonly GradableQuestion[],
+  answers: Record<string, string>
+): PercentageLevelScore;
 export function calculatePercentageScore(
   correctTotal: number,
   totalQuestions: number
+): PercentageLevelScore;
+export function calculatePercentageScore(
+  arg1: readonly GradableQuestion[] | number,
+  arg2: Record<string, string> | number
 ): PercentageLevelScore {
+  let correctTotal = 0;
+  let totalQuestions = 0;
+
+  if (Array.isArray(arg1)) {
+    // Saring kartu instruksi SEBELUM menghitung persentase
+    const realQuestions = filterRealQuestions(arg1);
+    const answers = (arg2 as Record<string, string>) || {};
+    totalQuestions = realQuestions.length;
+
+    for (const q of realQuestions) {
+      const userAnswer = answers[q.id]?.trim().toUpperCase();
+      const expectedAnswer = q.correctAnswer.trim().toUpperCase();
+      if (userAnswer && userAnswer === expectedAnswer) {
+        correctTotal++;
+      }
+    }
+  } else {
+    correctTotal = arg1 as number;
+    totalQuestions = arg2 as number;
+  }
+
   const percentage =
     totalQuestions > 0 ? Math.round((correctTotal / totalQuestions) * 100) : 0;
 
@@ -183,28 +294,17 @@ export function calculatePercentageScore(
 
 /**
  * Unified Dual Scoring entry point berdasarkan `scoringType` pada QuestionPack.
- * Otomatis mengabaikan kartu instruksi (`isInstruction: true`).
+ * Wajib menyaring kartu instruksi via `filterRealQuestions` di awal proses.
  */
 export function gradeAttempt(
   scoringType: ScoringType,
-  questions: GradableQuestion[],
+  questions: readonly GradableQuestion[],
   answers: Record<string, string>
 ): AttemptGradeResult {
-  const regularQuestions = questions.filter((q) => !q.isInstruction);
+  const realQuestions = filterRealQuestions(questions);
 
   if (scoringType === "PERCENTAGE_LEVEL") {
-    let correctTotal = 0;
-    for (const q of regularQuestions) {
-      if (answers[q.id] && answers[q.id] === q.correctAnswer) {
-        correctTotal++;
-      }
-    }
-
-    const result = calculatePercentageScore(
-      correctTotal,
-      regularQuestions.length
-    );
-
+    const result = calculatePercentageScore(realQuestions, answers);
     return {
       listeningScore: 0,
       structureScore: 0,
@@ -214,43 +314,7 @@ export function gradeAttempt(
     };
   }
 
-  // Mode ETS_TOEFL
-  let correctListening = 0;
-  let totalListening = 0;
-  let correctStructure = 0;
-  let totalStructure = 0;
-  let correctReading = 0;
-  let totalReading = 0;
-
-  for (const q of regularQuestions) {
-    const isCorrect = Boolean(answers[q.id] && answers[q.id] === q.correctAnswer);
-    switch (q.section.toUpperCase()) {
-      case "LISTENING":
-        totalListening++;
-        if (isCorrect) correctListening++;
-        break;
-      case "STRUCTURE":
-        totalStructure++;
-        if (isCorrect) correctStructure++;
-        break;
-      case "READING":
-        totalReading++;
-        if (isCorrect) correctReading++;
-        break;
-    }
-  }
-
-  const toefl = calculateToeflScore(
-    correctListening,
-    correctStructure,
-    correctReading,
-    {
-      listening: totalListening,
-      structure: totalStructure,
-      reading: totalReading,
-    }
-  );
-
+  const toefl = calculateToeflScore(realQuestions, answers);
   return {
     listeningScore: toefl.listeningScore,
     structureScore: toefl.structureScore,

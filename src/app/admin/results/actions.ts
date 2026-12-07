@@ -3,6 +3,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { gradeAttempt } from "@/lib/scoring";
+import { filterRealQuestions } from "@/lib/question-utils";
 import { sendAttemptWebhookToErp } from "@/lib/erp";
 import { revalidatePath } from "next/cache";
 
@@ -125,12 +126,11 @@ export async function getMonitoringResults(filters: {
             select: {
               scoringType: true,
               questions: {
-                where: {
-                  isInstruction: false,
-                  optionA: { not: "INSTRUCTION" },
-                },
                 select: {
                   id: true,
+                  isInstruction: true,
+                  optionA: true,
+                  correctAnswer: true,
                 },
               },
             },
@@ -141,9 +141,10 @@ export async function getMonitoringResults(filters: {
   });
 
   return attempts.map((a) => {
-    const regularIds = new Set(
-      a.examSession.questionPack.questions.map((q) => q.id)
+    const realQuestions = filterRealQuestions(
+      a.examSession.questionPack.questions
     );
+    const regularIds = new Set(realQuestions.map((q) => q.id));
     const answersObj =
       a.answers && typeof a.answers === "object"
         ? (a.answers as Record<string, string>)
@@ -218,20 +219,20 @@ export async function forceSubmitAttempt(
       return { success: false, error: "Pengerjaan ini sudah selesai sebelumnya." };
     }
 
-    const questions = await prisma.question.findMany({
+    const allPackItems = await prisma.question.findMany({
       where: {
         questionPackId: attempt.examSession.questionPackId,
-        isInstruction: false,
-        optionA: { not: "INSTRUCTION" },
       },
       select: {
         id: true,
         section: true,
+        optionA: true,
         correctAnswer: true,
         isInstruction: true,
       },
     });
 
+    const questions = filterRealQuestions(allPackItems);
     const validQuestionIds = new Set(questions.map((q) => q.id));
     const savedAnswers =
       attempt.answers && typeof attempt.answers === "object"

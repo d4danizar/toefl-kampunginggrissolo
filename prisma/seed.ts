@@ -5,6 +5,7 @@ import { Pool } from "pg";
 import bcrypt from "bcrypt";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { isInstructionCard, filterRealQuestions } from "../src/lib/question-utils";
 
 // ============================================================
 // Prisma Client Setup (standalone — tidak pakai @/lib/prisma)
@@ -120,7 +121,7 @@ async function main() {
         questionPackId: questionPack.id,
         orderIndex: index + 1,
         section: q.section,
-        isInstruction: q.optionA === "INSTRUCTION",
+        isInstruction: isInstructionCard(q),
         text: q.text,
         passage: q.passage ?? null,
         audioUrl: q.audioUrl ?? null,
@@ -133,7 +134,7 @@ async function main() {
       })),
     });
 
-    const regularQuestions = questions.filter((q) => q.optionA !== "INSTRUCTION");
+    const regularQuestions = filterRealQuestions(questions);
     console.log(
       `✅ ${questions.length} item berhasil di-insert (${regularQuestions.length} soal + ${questions.length - regularQuestions.length} kartu instruksi)`
     );

@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { getRecommendedLevel } from "@/lib/scoring";
+import { filterRealQuestions } from "@/lib/question-utils";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -198,22 +199,28 @@ export default async function ResultPage({
   }
 
   // -------------------------------------------------------
-  // 3. Hitung detail benar/total secara dinamis per section (abaikan instruksi)
+  // 3. Hitung detail benar/total secara dinamis per section (hanya soal riil)
   // -------------------------------------------------------
   const answers =
     testAttempt.answers && typeof testAttempt.answers === "object"
       ? (testAttempt.answers as Record<string, string>)
       : {};
 
-  const questions = await prisma.question.findMany({
+  const allPackItems = await prisma.question.findMany({
     where: {
       questionPackId: testAttempt.examSession.questionPackId,
-      isInstruction: false,
-      optionA: { not: "INSTRUCTION" },
     },
-    select: { id: true, section: true, correctAnswer: true },
+    select: {
+      id: true,
+      section: true,
+      optionA: true,
+      correctAnswer: true,
+      isInstruction: true,
+    },
     orderBy: [{ orderIndex: "asc" }],
   });
+
+  const questions = filterRealQuestions(allPackItems);
 
   const sectionStatsMap = new Map<
     string,
@@ -222,7 +229,8 @@ export default async function ResultPage({
   let answeredCount = 0;
 
   for (const q of questions) {
-    if (answers[q.id]) {
+    const userAns = answers[q.id]?.trim().toUpperCase();
+    if (userAns) {
       answeredCount++;
     }
     const existing = sectionStatsMap.get(q.section) ?? {
@@ -231,11 +239,13 @@ export default async function ResultPage({
       total: 0,
     };
     existing.total++;
-    if (answers[q.id] === q.correctAnswer) {
+    if (userAns && userAns === q.correctAnswer.trim().toUpperCase()) {
       existing.correct++;
     }
     sectionStatsMap.set(q.section, existing);
   }
+
+  const unansweredCount = Math.max(0, questions.length - answeredCount);
 
   const sectionStats = Array.from(sectionStatsMap.values());
   const scoringType = testAttempt.examSession.questionPack.scoringType;
@@ -440,6 +450,11 @@ export default async function ResultPage({
                   </span>
                   <span className="font-medium">
                     {answeredCount}/{questions.length}
+                    {unansweredCount > 0 && (
+                      <span className="text-xs text-muted-foreground ml-1">
+                        ({unansweredCount} tidak dijawab)
+                      </span>
+                    )}
                   </span>
                 </div>
               </div>

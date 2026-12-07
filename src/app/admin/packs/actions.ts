@@ -2,6 +2,7 @@
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isInstructionCard } from "@/lib/question-utils";
 import { revalidatePath } from "next/cache";
 import type { PackCategoryValue, ScoringTypeValue } from "./constants";
 
@@ -95,6 +96,7 @@ export async function getQuestionPacks(): Promise<QuestionPackSummary[]> {
         select: {
           isInstruction: true,
           optionA: true,
+          correctAnswer: true,
         },
       },
       _count: {
@@ -110,7 +112,7 @@ export async function getQuestionPacks(): Promise<QuestionPackSummary[]> {
     let instructionCount = 0;
 
     for (const q of pack.questions) {
-      if (q.isInstruction || q.optionA === "INSTRUCTION") {
+      if (isInstructionCard(q)) {
         instructionCount++;
       } else {
         regularQuestionCount++;
@@ -165,7 +167,7 @@ export async function getQuestionPackDetail(
       questionPackId: q.questionPackId,
       orderIndex: q.orderIndex,
       section: q.section,
-      isInstruction: q.isInstruction || q.optionA === "INSTRUCTION",
+      isInstruction: isInstructionCard(q),
       difficulty: q.difficulty,
       text: q.text,
       optionA: q.optionA,
@@ -382,17 +384,21 @@ function validateAndNormalizeQuestionArray(
 
     const rawOptionA =
       typeof obj.optionA === "string" ? obj.optionA.trim() : "";
-    const isInstruction =
-      typeof obj.isInstruction === "boolean"
-        ? obj.isInstruction
-        : rawOptionA === "INSTRUCTION";
+    const rawCorrectAnswer =
+      typeof obj.correctAnswer === "string" ? obj.correctAnswer.trim() : undefined;
+
+    const isInstruction = isInstructionCard({
+      isInstruction:
+        typeof obj.isInstruction === "boolean" ? obj.isInstruction : undefined,
+      optionA: rawOptionA,
+      correctAnswer: rawCorrectAnswer,
+    });
 
     let optionA = rawOptionA;
     let optionB = typeof obj.optionB === "string" ? obj.optionB.trim() : "";
     let optionC = typeof obj.optionC === "string" ? obj.optionC.trim() : "";
     let optionD = typeof obj.optionD === "string" ? obj.optionD.trim() : "";
-    let correctAnswer =
-      typeof obj.correctAnswer === "string" ? obj.correctAnswer.trim() : "";
+    let correctAnswer = rawCorrectAnswer ?? "";
 
     if (isInstruction) {
       optionA = optionA || "INSTRUCTION";
