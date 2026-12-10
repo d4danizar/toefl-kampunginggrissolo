@@ -29,6 +29,7 @@ function readMetaField(
   meta: unknown,
   key: string
 ): string {
+  if (key.startsWith("__")) return "";
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return "";
   const val = (meta as Record<string, unknown>)[key];
   return typeof val === "string" ? val.trim() : val !== null && val !== undefined ? String(val) : "";

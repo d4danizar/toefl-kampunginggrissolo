@@ -116,6 +116,8 @@ function extractParticipantMetaEntries(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
   const entries: { key: string; label: string; value: string }[] = [];
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    // Abaikan key internal sistem (mis. __resumeRemainingMs) agar tidak pernah bocor ke laporan
+    if (key.startsWith("__")) continue;
     const strVal =
       typeof val === "string"
         ? val.trim()

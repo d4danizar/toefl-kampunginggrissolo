@@ -2,6 +2,7 @@
 
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { Prisma } from "@/generated/prisma/client";
 import { gradeAttempt } from "@/lib/scoring";
 import { filterRealQuestions } from "@/lib/question-utils";
 import { sendAttemptWebhookToErp } from "@/lib/erp";
@@ -30,6 +31,7 @@ export type MonitoringAttemptRow = {
   studentInstitution: string | null;
   sessionId: string;
   sessionTitle: string;
+  durationMinutes: number;
   partnerName: string | null;
   audienceType: "REGULAR_PLACEMENT" | "NON_REGULAR_PARTNER";
   scoringType: "ETS_TOEFL" | "PERCENTAGE_LEVEL";
@@ -120,6 +122,7 @@ export async function getMonitoringResults(filters: {
         select: {
           id: true,
           title: true,
+          durationMinutes: true,
           partnerName: true,
           audienceType: true,
           questionPack: {
@@ -163,6 +166,7 @@ export async function getMonitoringResults(filters: {
       studentInstitution: a.user.institution,
       sessionId: a.examSession.id,
       sessionTitle: a.examSession.title,
+      durationMinutes: a.examSession.durationMinutes,
       partnerName: a.examSession.partnerName,
       audienceType: a.examSession.audienceType,
       scoringType: a.examSession.questionPack.scoringType,
@@ -342,5 +346,107 @@ export async function retryErpSync(
       return { success: false, error: error.message };
     }
     return { success: false, error: "Terjadi kesalahan saat sync ke ERP." };
+  }
+}
+
+// ============================================================
+// 5. Reopen Attempt / Undo Submit (Buka kembali ujian COMPLETED)
+// ============================================================
+
+export async function reopenAttempt(
+  attemptId: string,
+  overrideRemainingMinutes?: number
+): Promise<MonitoringActionResult> {
+  try {
+    await requireAdmin();
+
+    const attempt = await prisma.testAttempt.findUnique({
+      where: { id: attemptId },
+      select: {
+        id: true,
+        status: true,
+        startedAt: true,
+        submittedAt: true,
+        participantMeta: true,
+        erpStudentId: true,
+        examSession: {
+          select: {
+            durationMinutes: true,
+          },
+        },
+      },
+    });
+
+    if (!attempt) {
+      return { success: false, error: "Data pengerjaan tidak ditemukan." };
+    }
+
+    if (attempt.status !== "COMPLETED") {
+      return {
+        success: false,
+        error: "Hanya ujian berstatus COMPLETED yang dapat dibuka kembali.",
+      };
+    }
+
+    const durationMinutes = attempt.examSession.durationMinutes || 115;
+    const totalMs = durationMinutes * 60 * 1000;
+    const elapsedMs = attempt.submittedAt
+      ? Math.max(0, attempt.submittedAt.getTime() - attempt.startedAt.getTime())
+      : totalMs;
+
+    const remainingMs =
+      typeof overrideRemainingMinutes === "number" &&
+      Number.isFinite(overrideRemainingMinutes)
+        ? Math.min(
+            totalMs,
+            Math.max(60_000, Math.round(overrideRemainingMinutes * 60 * 1000))
+          )
+        : Math.max(60_000, totalMs - elapsedMs);
+
+    const existingMeta: Record<string, unknown> =
+      attempt.participantMeta &&
+      typeof attempt.participantMeta === "object" &&
+      !Array.isArray(attempt.participantMeta)
+        ? { ...(attempt.participantMeta as Record<string, unknown>) }
+        : {};
+
+    const updatedMeta: Record<string, unknown> = {
+      ...existingMeta,
+      __resumeRemainingMs: remainingMs,
+    };
+
+    await prisma.testAttempt.update({
+      where: { id: attemptId },
+      data: {
+        status: "IN_PROGRESS",
+        submittedAt: null,
+        listeningScore: 0,
+        structureScore: 0,
+        readingScore: 0,
+        totalScore: 0,
+        recommendedLevel: null,
+        erpSyncStatus: attempt.erpStudentId ? "PENDING" : "NOT_APPLICABLE",
+        startedAt: new Date(),
+        // answers sengaja tidak diubah agar seluruh jawaban sebelumnya tetap utuh
+        participantMeta: updatedMeta as Prisma.InputJsonValue,
+      },
+    });
+
+    revalidatePath("/admin/results");
+    revalidatePath("/admin/dashboard");
+    revalidatePath(`/result/${attemptId}`);
+    revalidatePath(`/test/${attemptId}`);
+
+    const remainingMinutesDisplay = Math.max(1, Math.round(remainingMs / 60_000));
+    return {
+      success: true,
+      message: `Ujian berhasil dibuka kembali dengan sisa waktu ${remainingMinutesDisplay} menit.`,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("Unauthorized")) {
+      return { success: false, error: error.message };
+    }
+    console.error("Reopen attempt error:", error);
+    return { success: false, error: "Gagal membuka kembali ujian peserta." };
   }
 }

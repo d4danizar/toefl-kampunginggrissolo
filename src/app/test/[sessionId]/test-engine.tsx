@@ -128,6 +128,28 @@ export function TestEngine({
     Boolean(answers[q.id])
   ).length;
 
+  // Ringkasan kelengkapan per section (untuk peringatan tegas di dialog Submit)
+  const sectionSummaries = useMemo(
+    () =>
+      availableSections.map((section) => {
+        const sectionRegular = filterRealQuestions(questionsBySection[section]);
+        const answered = sectionRegular.filter((q) =>
+          Boolean(answers[q.id])
+        ).length;
+        const total = sectionRegular.length;
+        return {
+          section,
+          label: SECTION_LABELS[section] ?? section,
+          answered,
+          total,
+          unanswered: Math.max(0, total - answered),
+        };
+      }),
+    [availableSections, questionsBySection, answers]
+  );
+
+  const hasIncompleteSections = sectionSummaries.some((s) => s.unanswered > 0);
+
   // Tentukan tab awal (prioritaskan posisi terakhir dari DB)
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (
@@ -464,24 +486,95 @@ export function TestEngine({
               >
                 Submit Ujian
               </DialogTrigger>
-              <DialogContent className="sm:max-w-sm">
+              <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                  <DialogTitle>Konfirmasi Submit</DialogTitle>
+                  <DialogTitle>Konfirmasi Submit Ujian</DialogTitle>
                   <DialogDescription>
-                    Anda telah menjawab {answeredCount} dari {totalQuestions}{" "}
+                    Anda telah menjawab{" "}
+                    <strong>
+                      {answeredCount} dari {totalQuestions}
+                    </strong>{" "}
                     soal.
                     {answeredCount < totalQuestions && (
                       <>
                         {" "}
                         Masih ada{" "}
-                        <strong>{totalQuestions - answeredCount} soal</strong>{" "}
+                        <strong className="text-red-600">
+                          {totalQuestions - answeredCount} soal
+                        </strong>{" "}
                         yang belum dijawab.
                       </>
-                    )}{" "}
-                    Apakah Anda yakin ingin mengirim jawaban? Tindakan ini tidak
-                    dapat dibatalkan.
+                    )}
                   </DialogDescription>
                 </DialogHeader>
+
+                {/* Peringatan & Rincian per Section */}
+                {sectionSummaries.length > 0 && (
+                  <div className="space-y-2.5">
+                    {hasIncompleteSections && (
+                      <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+                        Perhatian! Masih ada bagian (section) yang belum selesai
+                        dikerjakan. Klik bagian di bawah untuk melengkapinya
+                        sebelum mengirim jawaban.
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      {sectionSummaries.map((item) => {
+                        const isUntouched =
+                          item.total > 0 && item.answered === 0;
+                        const isPartial =
+                          item.unanswered > 0 && item.answered > 0;
+
+                        return (
+                          <button
+                            key={item.section}
+                            type="button"
+                            onClick={() => {
+                              if (item.unanswered > 0) {
+                                handleTabChange(item.section);
+                                setSubmitDialogOpen(false);
+                              }
+                            }}
+                            disabled={item.unanswered === 0 || isSubmitting}
+                            className={`w-full flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                              isUntouched
+                                ? "border-red-300 bg-red-50 text-red-900 hover:bg-red-100 cursor-pointer"
+                                : isPartial
+                                ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                : "border-green-200 bg-green-50/70 text-green-800 cursor-default"
+                            }`}
+                          >
+                            <span className="font-semibold tracking-wide">
+                              {item.label}: {item.answered}/{item.total}
+                            </span>
+                            <span
+                              className={`font-semibold ${
+                                isUntouched
+                                  ? "text-red-700"
+                                  : isPartial
+                                  ? "text-amber-800"
+                                  : "text-green-700"
+                              }`}
+                            >
+                              {isUntouched
+                                ? "Belum dikerjakan!"
+                                : isPartial
+                                ? `${item.unanswered} belum dijawab`
+                                : "Lengkap ✓"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-xs text-muted-foreground">
+                  Apakah Anda yakin ingin mengirim jawaban sekarang? Tindakan
+                  ini tidak dapat dibatalkan oleh peserta.
+                </p>
+
                 {submitError && (
                   <p className="text-sm text-red-600 bg-red-50 p-2 rounded border border-red-200">
                     {submitError}
